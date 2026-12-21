@@ -47,9 +47,9 @@ if (args is ["recovery", var folderPath])
 if (args is ["refresh-catalog", var catalogOut])
 {
     var live = new Catalog();
-    live.Load(catalogOut, "src/HazeRun/Data/reviewed.txt");
+    live.Load(catalogOut);
     await live.Refresh(catalogOut, default);
-    Console.WriteLine($"Total: {live.Items.Count}, With Image: {live.Items.Count(x => x.Image != null)}");
+    Console.WriteLine($"Total: {live.Items.Count}, Verified downloads: {live.Items.Count(x => x.IsOneClick)}");
     Console.WriteLine(live.Summary);
     foreach (var err in live.Errors) Console.WriteLine("ERR: " + err);
     return;
@@ -173,21 +173,33 @@ if (args is ["qemu", var folder])
     await manager.Remove(live.Id, false, default);
 }
 var catalog = new Catalog();
-catalog.Load("src/HazeRun/Data/catalog.json", "src/HazeRun/Data/reviewed.txt");
-Test(catalog.Items.Count > 1000 && catalog.Items.Any(x => x.Image != null && x.Name == "Ubuntu"), "offline catalog and Ubuntu");
+catalog.Load("src/HazeRun/Data/catalog.json");
+Test(catalog.Items.Count == 196 && catalog.Items.All(x => Catalog.AllowedFamilies.Contains(x.Family)), "README allowlist catalog loaded with zero obsolete families");
 Test(Catalog.Merge(catalog.Items.Concat(catalog.Items)).Count == catalog.Items.Count, "duplicate records");
 var decisions = catalog.Items.Select(Capabilities.Resolve).ToList();
-Test(decisions.Count(x => x.Action == "Download verified image") == catalog.Items.Count(x => x.Image != null && x.Route == "QEMU"), "image actions match supported media only");
-Test(Catalog.VersionKey("10") .CompareTo(Catalog.VersionKey("9")) > 0, "release-aware sorting");
-var old = catalog.Items.First(x => x.Image != null);
-var removed = Catalog.Reconcile([old], [], [old.Source]).Single();
-Test(removed.Retired && removed.Image == null && Capabilities.Resolve(removed).Bytes == null, "removed feed image retired");
-Test(Catalog.Reconcile([old], [], []).Single() == old, "failed feed preserves prior record");
+Test(decisions.Count(x => x.Action == "Download & Install") == catalog.Items.Count(x => x.IsOneClick || (x.Backend == "Android Emulator" && x.Family == "Android" && x.State != "source_only" && (x.Id == "aosp-emulator-images" || x.Edition != null))), "Download & Install restricted strictly to verified_download and Android SDK targets");
+Test(catalog.Items.Where(x => x.Family == "Windows").All(x => x.LicenseLabel.Contains("Proprietary") && x.State == "manual"), "Windows marked Proprietary manual acquisition");
+Test(Catalog.VersionKey("10").CompareTo(Catalog.VersionKey("9")) > 0, "release-aware sorting");
+var sampleOneClick = new Release("ubuntu-desktop", "Linux", "Ubuntu Desktop", "Ubuntu", "https://releases.ubuntu.com/", Version: "24.04", Arch: "amd64", Image: media, State: "verified_download", Status: "Supported");
+Test(Catalog.Reconcile([sampleOneClick], []).Single() == sampleOneClick, "failed feed preserves prior allowlist record");
+Test(Catalog.Reconcile([sampleOneClick], [sampleOneClick with { Id = "unreviewed-distro", Name = "EvilOS" }]).Count == 1, "unreviewed OS families never auto-added");
+Test(ImageInspector.Inspect(dest, "Linux") is { Format: "ISO", Bootable: true, Family: "Linux" }, "ImageInspector detects bootable Linux ISO");
+var badOta = Path.Combine(root, "pixel-ota.zip"); File.WriteAllBytes(badOta, new byte[1024]);
+await Reject<InvalidDataException>(() => Task.Run(() => ImageInspector.Inspect(badOta, "Android")), "ImageInspector rejects unsupported OTA format");
+using (var ecdsa = ECDsa.Create(ECCurve.NamedCurves.nistP256))
+{
+    var sampleData = "hazerun-catalog"u8.ToArray();
+    var sig = ecdsa.SignData(sampleData, HashAlgorithmName.SHA256);
+    var pubPem = ecdsa.ExportSubjectPublicKeyInfoPem();
+    Test(Catalog.VerifySignature(sampleData, sig, pubPem) && !Catalog.VerifySignature("tampered"u8.ToArray(), sig, pubPem), "ECDSA catalog signature verification");
+}
+Test(Transfers.EstimateTime(db, 1024 * 1024 * 1024) == null, "ETA null when throughput unmeasured");
+db.Save("settings", "throughput-bps", 10_000_000d);
+Test(Transfers.EstimateTime(db, 100_000_000) == "~10 seconds", "ETA uses measured throughput");
 Test(Capabilities.Local("QEMU", host, false).State == SetupState.Missing, "missing engine cannot be ready");
 Test(!Capacity.Fits(1024L << 20, 400L << 20, 200L << 20), "combined storage margin");
 using (var restoredDb = new Library(db.Backup()))
     Test(restoredDb.Get<string>("test", "'") == "hello", "consistent online backup reopens");
-Test(catalog.Items.Any(x => x.Arch == "arm64" && x.Route == "Details"), "incompatible guest");
 Test(catalog.Items.Where(x => x.Name.Contains("Windows 11")).All(x => x.Route is "Hyper-V" or "Details"), "Windows 11 protected route");
 Test(!Machines.Arguments(stale, false).Any(arg => arg.Contains("hostfwd") || arg.Contains("virtfs")), "no implicit sharing");
 await Reject<InvalidDataException>(() => Task.Run(() => Android.Name("bad;name")), "invalid package identifier");
@@ -307,14 +319,14 @@ if (args is ["providers"])
 }
 if (args is ["download"])
 {
-    var image = catalog.Items.First(x => x.Edition == "alpine-virt").Image!;
+    var image = catalog.Items.First(x => x.Id == "alpine-linux").Image!;
     var downloader = new Transfers(db, Web.Client);
     var file = await downloader.Fetch(image, Path.Combine(root, "images"), null, default);
     Test(File.Exists(file) && db.All<Transfer>("download").Single(t => t.Image == image).State == "Verified", "official Alpine network transfer, signature bytes and SHA-256");
 }
 if (args is ["ubuntu"] or ["ubuntu", _])
 {
-    var image = catalog.Items.Single(x => x.Id == "ubuntu-22.04.5-live-server-amd64.iso").Image!;
+    var image = catalog.Items.Single(x => x.Id == "ubuntu-server").Image!;
     var dir = Path.GetFullPath("out/lab/ubuntu");
     Console.WriteLine($"Downloading {image.Bytes} bytes from {image.Url} into {dir}");
     long reported = 0;

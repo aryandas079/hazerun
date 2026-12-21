@@ -17,14 +17,33 @@
             IsSettingsVisible="False">
             <NavigationView.MenuItems>
                 <NavigationViewItem x:Name="HomeItem" Content="Home" Icon="Home" IsSelected="True" />
-                <NavigationViewItem x:Name="OsItem" Content="Operating Systems" Icon="World" />
-                <NavigationViewItem x:Name="AppsItem" Content="Applications" Icon="AllApps" />
-                <NavigationViewItem x:Name="MachinesItem" Content="My Machines">
+                <NavigationViewItem x:Name="MachinesItem" Content="My Virtual Machines">
                     <NavigationViewItem.Icon>
                         <FontIcon Glyph="&#xE7F4;" />
                     </NavigationViewItem.Icon>
                 </NavigationViewItem>
-                <NavigationViewItem x:Name="DownloadsItem" Content="Downloads" Icon="Download" />
+                <NavigationViewItem x:Name="WindowsItem" Content="Windows">
+                    <NavigationViewItem.Icon>
+                        <FontIcon Glyph="&#xE770;" />
+                    </NavigationViewItem.Icon>
+                </NavigationViewItem>
+                <NavigationViewItem x:Name="LinuxItem" Content="Linux" Icon="World" />
+                <NavigationViewItem x:Name="AndroidItem" Content="Android">
+                    <NavigationViewItem.Icon>
+                        <FontIcon Glyph="&#xE8EA;" />
+                    </NavigationViewItem.Icon>
+                </NavigationViewItem>
+                <NavigationViewItem x:Name="BsdItem" Content="BSD &amp; Unix">
+                    <NavigationViewItem.Icon>
+                        <FontIcon Glyph="&#xE756;" />
+                    </NavigationViewItem.Icon>
+                </NavigationViewItem>
+                <NavigationViewItem x:Name="AltItem" Content="Alternative OS">
+                    <NavigationViewItem.Icon>
+                        <FontIcon Glyph="&#xE8FD;" />
+                    </NavigationViewItem.Icon>
+                </NavigationViewItem>
+                <NavigationViewItem x:Name="DownloadsItem" Content="Download Manager" Icon="Download" />
             </NavigationView.MenuItems>
             <NavigationView.FooterMenuItems>
                 <NavigationViewItem x:Name="SettingsItem" Content="Settings" Icon="Setting" />

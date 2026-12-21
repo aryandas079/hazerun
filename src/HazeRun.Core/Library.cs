@@ -150,7 +150,6 @@ public sealed class Library : IDisposable
         HyperMachine h => h.Id != null && h.Name != null && Absolute(h.Folder),
         AppEntry a => a.Name != null && a.Source != null && !string.IsNullOrEmpty(a.Id) && !string.IsNullOrEmpty(a.Target),
         Pairing p => p.Key != null && p.Port is >= 1024 and <= 65535,
-        RemoteMac m => m.Host != null && m.User != null && m.Id != null,
         Transfer t => t.Image != null && Absolute(t.Path) && Transfers.Destination(t.Image, Path.GetDirectoryName(t.Path)!) == t.Path,
         string[] a => a.All(s => s != null),
         _ => true

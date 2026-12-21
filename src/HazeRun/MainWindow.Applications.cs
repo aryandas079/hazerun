@@ -72,7 +72,7 @@ public sealed partial class MainWindow
             foreach (var m in S.Machines.List())
                 if (S.Db.Get<Pairing>("pair", m.Id) != null) Option("Paired · " + m.Name, "VM:" + m.Id);
                 else options.Add(("Open machine · " + m.Name, () => Menu(m.Name, "No helper is paired. Install and open apps manually, or enable pairing when stopped.", ("Open machine", () => MachineActions(m)))));
-            options.Add(("Create machine", () => Now(() => Go(OsItem))));
+            options.Add(("Create machine", () => Now(() => Go(LinuxItem))));
         }
         await Menu(vm.Discover ? "Discover apps" : "Choose target", "Selecting a guest may start it to read installed apps.", options.ToArray());
     }
@@ -85,7 +85,7 @@ public sealed partial class MainWindow
         {
             var query = vm.Query;
             var found = await Task.Run(() => S.Apps.Search(source, query, Token));
-            if (query != vm.Query || source != vm.Source || page != AppsItem) return;
+            if (query != vm.Query || source != vm.Source) return;
             vm.Found = found;
         }
         else if (source.StartsWith("VM:") || source.StartsWith("WSL:") || source.StartsWith("AVD:"))
@@ -172,7 +172,7 @@ public sealed partial class MainWindow
             await S.Apps.Install(app, Token);
             vm.Installed.Clear();
             vm.Discover = false; vm.Source = app.Source == "Local APK" ? "AVD:" + app.Target : app.Target; if (vm.Pending?.Key == app.Key) vm.Pending = null; vm.Platform = "All";
-            Go(AppsItem); await FindApps();
+            Go(MachinesItem); await FindApps();
         }
     }
     async Task AndroidDevices()
@@ -183,7 +183,7 @@ public sealed partial class MainWindow
         {
             foreach (var name in await sdk.Devices(Token))
                 actions.Add((name, () => Menu(name, "Only this Android emulator will be targeted.",
-                    ("Start and list apps", async () => { vm.Discover = false; vm.Source = "AVD:" + name; vm.Installed.Clear(); vm.Platform = "All"; Go(AppsItem); await FindApps(); }
+                    ("Start and list apps", async () => { vm.Discover = false; vm.Source = "AVD:" + name; vm.Installed.Clear(); vm.Platform = "All"; Go(MachinesItem); await FindApps(); }
                 ),
                     ("Install APK", async () => { if (await Pick(".apk") is { } path) await Install(await sdk.Inspect(path, name, Token)); }
                 ),

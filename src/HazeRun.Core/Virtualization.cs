@@ -239,6 +239,29 @@ public sealed class Machines(Library db, string runtime, string storage, Limits 
         await Inspect(m.Disk, ct);
         db.Remove("checkpoint", id);
     }
+    public void Rename(string id, string newName)
+    {
+        var trimmed = newName.Trim();
+        if (trimmed.Length is 0 or > 80) throw new ArgumentException("Choose a machine name up to 80 characters.");
+        var m = Get(id);
+        using var held = Lock(m.Folder);
+        m = Locked(m);
+        db.Save("vm", id, m with { Name = trimmed });
+    }
+    public async Task<string> Export(string id, string targetFolder, CancellationToken ct)
+    {
+        var m = Get(id);
+        using var held = Lock(m.Folder);
+        m = Locked(m);
+        await Offline(m, ct);
+        Directory.CreateDirectory(targetFolder);
+        var safeName = string.Concat(m.Name.Where(c => !Path.GetInvalidFileNameChars().Contains(c))).Trim();
+        if (safeName.Length == 0) safeName = m.Id;
+        var dest = Tools.Child(targetFolder, $"{safeName}-{m.Id[..8]}.qcow2");
+        if (File.Exists(dest)) throw new IOException("Export file already exists. Choose another folder.");
+        await Tools.Run(ImageTool, ["convert", "-f", "qcow2", "-O", "qcow2", m.Disk, dest], ct, 3600);
+        return dest;
+    }
     public void Change(string id, Limits r, bool eject, bool? tcg = null)
     {
         var m = Get(id);

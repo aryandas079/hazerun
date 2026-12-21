@@ -1,39 +1,40 @@
 using HazeRun.Core;
+using Microsoft.UI.Text;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
-using Microsoft.UI.Xaml.Input;
+using Microsoft.UI.Xaml.Media.Imaging;
 using System.Diagnostics;
 using System.IO;
-using Windows.Storage.Pickers;
-using Windows.System;
-using WinRT.Interop;
 using static HazeRun.LibraryViewModel;
 
 namespace HazeRun;
 
 public sealed partial class MainWindow
 {
-    async Task<string> Download(Media image, string directory, MachineSetup? setup)
+    async Task<string> Download(Media image, string directory, MachineSetup? setup, string[]? mirrors = null)
     {
         Cancel.Content = "Pause";
         var token = Token;
         var progress = new Progress<Transfer>(t =>
         {
             if (operation == null || Token != token) return;
-            Progress.IsIndeterminate = false; Progress.Value = 100d * t.Received / t.Image.Bytes;
-            Notice.Text = $"{t.State} · {Size(t.Received)} of {Size(t.Image.Bytes)} · {Size((long)t.Speed)}/s · {Size(t.Image.Bytes - t.Received)} left";
+            Progress.IsIndeterminate = false;
+            Progress.Value = 100d * t.Received / t.Image.Bytes;
+            var eta = t.Speed >= 10000 ? $" · ~{Math.Max(1, (long)Math.Ceiling((t.Image.Bytes - t.Received) / t.Speed))}s left" : "";
+            Notice.Text = $"{t.State} · {Size(t.Received)} of {Size(t.Image.Bytes)} · {Size((long)t.Speed)}/s{eta}";
         });
         var transfers = new Transfers(S.Db, Web.Client);
         string cached = Transfers.Destination(image, directory);
-        try { return await transfers.Fetch(image, directory, progress, token, setup); }
+        try { return await transfers.Fetch(image, directory, progress, token, setup, mirrors); }
         catch (InvalidDataException) when (File.Exists(cached))
         {
             string recovery = Tools.Child(S.Downloads, Guid.NewGuid().ToString("N"));
             if (!await Confirm("Cached image failed verification",
                 $"Keep the original at {cached}\nDownload a new copy ({Size(image.Bytes)}) to {recovery}?", "Download again")) throw;
-            return await transfers.Fetch(image, recovery, progress, token, setup);
+            return await transfers.Fetch(image, recovery, progress, token, setup, mirrors);
         }
     }
+
     void Downloads()
     {
         CTA("Refresh", () => Now(Draw));
@@ -41,16 +42,14 @@ public sealed partial class MainWindow
         {
             var dir = Path.GetDirectoryName(t.Path)!;
             var state = t.State is "Connecting" or "Downloading" or "Verifying" && !t.Busy ? "Interrupted" : t.State;
-            var release = S.Catalog.Items.FirstOrDefault(r => r.Image?.Sha256 == t.Image.Sha256 && r.Image?.Bytes == t.Image.Bytes && Capabilities.Resolve(r).Bytes != null && (t.Setup == null || r.Id == t.Setup.ReleaseId));
+            var release = S.Catalog.Items.FirstOrDefault(r => r.Image?.Sha256 == t.Image.Sha256 && r.Image?.Bytes == t.Image.Bytes && (t.Setup == null || r.Id == t.Setup.ReleaseId));
             var actions = new List<(string, Func<Task>)>();
             if (release != null)
-                actions.Add((state == "Verified" ? "Create machine" : "Resume and create machine", () => Create(release, resume: t)));
+                actions.Add((state == "Verified" ? "Install & Launch" : "Resume & Install", () => Create(release, resume: t)));
             if (release?.Image is { } current)
-                actions.Add((state == "Verified" ? "Verify again" : "Resume download only", async () => { await Download(current, dir, t.Setup); }));
+                actions.Add((state == "Verified" ? "Verify again" : "Resume download", async () => { await Download(current, dir, t.Setup, release.Mirrors); }));
             else if (File.Exists(t.Path))
-                actions.Add(("Verify saved bytes only", () => Transfers.Verify(t.Path, t.Image, Token)));
-            else actions.Add(("Review changed release", () => Now(() => Go(OsItem))));
-            actions.Add(("Open verification source", () => Now(() => Shell.Browser(t.Image.Evidence))));
+                actions.Add(("Verify saved bytes", () => Transfers.Verify(t.Path, t.Image, Token)));
             actions.Add((state == "Verified" ? "Remove from list" : "Cancel transfer", async () =>
             {
                 var part = Tools.Child(dir, Path.GetFileName(Transfers.Destination(t.Image, dir)) + ".partial");
@@ -62,138 +61,347 @@ public sealed partial class MainWindow
                     File.Delete(part);
                 S.Db.Remove("download", t.Key); Draw();
             }));
-            Row("\uE896", Path.GetFileName(new Uri(t.Image.Url).AbsolutePath), $"{state} · {Size(t.Received)} / {Size(t.Image.Bytes)} · {new Uri(t.Image.Url).Host}  {t.Error}", "Details",
-                () => Menu("Download", t.Image.Url + "\n" + t.Path + "\nSHA-256\n" + t.Image.Sha256, actions.ToArray()));
+            var remaining = Math.Max(0, t.Image.Bytes - t.Received);
+            Row("\uE896", Path.GetFileName(new Uri(t.Image.Url).AbsolutePath),
+                $"{state} · {Size(t.Received)} / {Size(t.Image.Bytes)} ({Size(remaining)} left) · {new Uri(t.Image.Url).Host}  {t.Error}",
+                state == "Verified" ? "Install" : "Manage",
+                () => Menu("Download Manager", $"{t.Image.Url}\n{t.Path}\nSHA-256: {t.Image.Sha256}", actions.ToArray()));
         }
-        Section.Text = rows.Count == 0 ? "Downloads appear here when you choose an official image." : "Paused downloads keep their partial files for resume.";
+        Section.Text = rows.Count == 0
+            ? "No downloads yet. Choose an OS with Download & Install to track resumable transfers here."
+            : "Paused and interrupted downloads retain partial files for resume across restarts.";
     }
-    async Task Create(Release? os, string? local = null, Transfer? resume = null)
+
+    async Task InstallCustomOs()
     {
-        var host = S.HostInfo;
-        var header = os == null ? "Custom ISO" : os.Name;
-        string meta = os == null ? "Choose an x86 or x64 installer. Custom media is not verified." : Summary(os) +
-            $"\n{os.Source} · {os.Date ?? "Release date unknown"} · {(os.Checked == null ? "Reviewed link" : "Checked " + os.Checked)}";
-        var decision = os == null ? null : Capabilities.Resolve(os);
-        if (decision != null) meta += "\n" + decision.Reason;
-        if (os != null && decision?.Target is "SDK" or "Guide")
+        string? familyChoice = null;
+        await Menu("Install Custom OS", "Select the operating system family for your legally obtained local image.",
+            ("Linux (ISO, IMG, RAW, QCOW2, VHD/X, VMDK, OVA/F)", () => Now(() => familyChoice = "Linux")),
+            ("Android (system.img or x86 ISO)", () => Now(() => familyChoice = "Android")),
+            ("Windows (licensed ISO, VHD/X, QCOW2)", () => Now(() => familyChoice = "Windows")));
+        if (familyChoice == null) return;
+
+        var picked = await PickAny(ImageInspector.SupportedExtensions);
+        if (picked == null) return;
+
+        var info = ImageInspector.Inspect(picked, familyChoice);
+        if (info.Family == "Android" && info.Format == "Android System Image")
         {
-            if (decision.Target == "Guide")
-            {
-                await Menu(header, meta + "\nThis entry is a device-specific build rather than a standard emulator image. Choose a matching Android Emulator release in Operating Systems or manage your SDK devices here.",
-                    ("Manage Android devices", AndroidDevices));
-                return;
-            }
-            await InstallAndroidRelease(os, meta);
+            await Tell("Android System Image detected",
+                $"File · {Path.GetFileName(info.Path)}\nFormat · {info.Format}\nBackend · {info.Backend}\n\n" +
+                "Import system images into your Android SDK folder and create an AVD via Android devices. Phone OTA dumps are not supported.");
+            await AndroidDevices();
             return;
         }
-        if (os?.Route == "Details") { await Tell(header, meta + "\nThis architecture is not supported by the current x86 profile."); return; }
-        bool hyper = os?.Route == "Hyper-V";
-        if (hyper)
+
+        var safeName = string.Concat(Path.GetFileNameWithoutExtension(info.Path).Where(c => !Path.GetInvalidFileNameChars().Contains(c)).Take(48)).Trim();
+        if (safeName.Length == 0) safeName = info.Family;
+        var installFolderBox = new TextBox { Text = Path.Combine(S.Config.Storage, safeName), HorizontalAlignment = HorizontalAlignment.Stretch };
+        var browseBtn = new Button { Content = new FontIcon { Glyph = "\uE8B7", FontSize = 15 }, VerticalAlignment = VerticalAlignment.Bottom };
+        browseBtn.Click += async (_, _) => { if (await Pick() is { } f) installFolderBox.Text = f; };
+        var folderGrid = new Grid { ColumnSpacing = 8 };
+        folderGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        folderGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        Grid.SetColumn(installFolderBox, 0); Grid.SetColumn(browseBtn, 1);
+        folderGrid.Children.Add(installFolderBox); folderGrid.Children.Add(browseBtn);
+
+        var nameBox = new TextBox { Header = "Virtual machine name", Text = safeName };
+        var cpu = Number("Processors", info.Recommended.Cores, 1, S.HostInfo.Cpu);
+        var ram = Number("Memory (MB)", info.Recommended.Ram, 256, 131072);
+        var disk = Number("Disk (GB)", info.Recommended.Disk, 1, 2048);
+
+        var summary = $"Format · {info.Format}  |  Family · {info.Family}  |  Arch · {info.Arch}\n" +
+                      $"Firmware · {info.Firmware}  |  Backend · {info.Backend}\n" +
+                      $"Recommended · {info.Recommended.Cores} CPUs · {info.Recommended.Ram} MB RAM · {info.Recommended.Disk} GB disk" +
+                      (info.Warning != null ? $"\n\nNote: {info.Warning}" : "");
+
+        var advanced = new Expander
         {
-            try { await Shell.ScriptRun("HyperV", ["-Action", "Check"], Token); }
-            catch (IOException)
-            {
-                await Tell(header, meta + "\nWindows 11 needs a supported CPU, Hyper-V with VM management permission, Generation 2 firmware, Secure Boot, virtual TPM 2.0 and licensed media.\n\nEnable Hyper-V in Windows Optional Features or ask your administrator for VM management access. HazeRun never bypasses Windows requirements or activation.");
-                return;
-            }
+            Header = "Advanced settings",
+            Content = Stack(nameBox, cpu, ram, disk),
+            HorizontalAlignment = HorizontalAlignment.Stretch
+        };
+        if (await Dialog($"Custom {info.Family} image", Stack(Label(summary), Label("Installation folder"), folderGrid, advanced), "Install", "Cancel").ShowAsync() != ContentDialogResult.Primary)
+            return;
+
+        var storageDir = installFolderBox.Text.Trim();
+        var specs = new Limits(Capacity.Whole(ram.Value), Capacity.Whole(cpu.Value), Capacity.Whole(disk.Value));
+        if (info.Backend == "Hyper-V")
+        {
+            await S.Windows11(nameBox.Text, info.Path, specs, Token);
+            Go(MachinesItem);
+            return;
         }
-        if (!hyper && (host.Runtime == "" || host.Firmware == ""))
+        var host = S.HostInfo;
+        if (host.Runtime == "" || host.Firmware == "")
         {
-            var detectedQemu = DetectQemuFolder();
-            var hasDetected = !string.IsNullOrEmpty(detectedQemu) && Host.Probe(detectedQemu, S.Config.Storage).Firmware != "";
-            var qemuOptions = new List<(string, Func<Task>)>();
-            if (hasDetected)
-                qemuOptions.Add(($"Use detected QEMU ({detectedQemu})", async () =>
-                {
-                    Save(S.Config with { Runtime = detectedQemu });
-                    await Create(os, local, resume);
-                }));
-            qemuOptions.Add(("Install QEMU in HazeRun", async () =>
+            await EnsureQemuReady();
+            host = S.HostInfo;
+            if (host.Runtime == "" || host.Firmware == "") return;
+        }
+        var manager = new Machines(S.Db, host.Runtime, storageDir, S.Config.Cap);
+        var vmCreated = await manager.Create(nameBox.Text, info.Format == "ISO" ? info.Path : null, specs, false, false, !host.Whpx || host.Arch != "X64", Token, info.Family);
+        Go(MachinesItem);
+        try { await manager.Start(vmCreated.Id, Token); }
+        finally { Draw(); }
+    }
+
+    async Task EnsureQemuReady()
+    {
+        var detectedQemu = DetectQemuFolder();
+        var hasDetected = !string.IsNullOrEmpty(detectedQemu) && Host.Probe(detectedQemu, S.Config.Storage).Firmware != "";
+        if (hasDetected)
+        {
+            Save(S.Config with { Runtime = detectedQemu });
+            return;
+        }
+        await Menu("QEMU runtime required", "Set up QEMU directly inside HazeRun or choose an existing installation.",
+            ("Install QEMU in HazeRun", async () =>
             {
-                var installed = await InstallViaWinget("SoftwareFreedomConservancy.QEMU", "QEMU", () =>
+                await InstallViaWinget("SoftwareFreedomConservancy.QEMU", "QEMU", () =>
                 {
                     var found = DetectQemuFolder();
                     if (!string.IsNullOrEmpty(found) && Host.Probe(found, S.Config.Storage).Firmware != "")
                         Save(S.Config with { Runtime = found });
                     return Task.CompletedTask;
                 });
-                if (installed && S.HostInfo.Runtime != "" && S.HostInfo.Firmware != "")
-                    await Create(os, local, resume);
-            }));
-            qemuOptions.Add(("Choose QEMU folder", async () => { if (await Runtime()) await Create(os, local, resume); }));
-            await Menu(header, meta + "\nQEMU with qemu-img and BIOS firmware is required. Set it up directly inside HazeRun or choose an existing folder.", qemuOptions.ToArray());
-            return;
-        }
-        if (hyper) meta += "\nRequires a compatible processor, Windows Hyper-V permissions, Generation 2, UEFI Secure Boot, virtual TPM 2.0, the Default Switch for networking and licensed Windows media.";
-        var media = decision?.Bytes == null ? null : os?.Image;
-        if (media == null && local == null)
-        {
-            await Menu(header, meta + "\nBring a trusted x86 or x64 ISO. HazeRun checks the format but cannot verify its publisher.",
-                ("Choose downloaded ISO", async () => { if (await Pick(".iso") is { } iso) await Create(os, iso); }));
-            return;
-        }
-        var spec = hyper ? new Limits(4096, 2, 64) : os?.Minimum ?? (os?.Source == "Alpine" ? new(768, 1, 4) :
-            os?.Family == "Windows" ? new(4096, 2, 64) : new Limits(3072, 2, 32));
-        var saved = resume?.Setup;
-        var suggestion = saved?.Resources ?? host.Suggest(spec);
-        var name = new TextBox { Header = "Machine name", Text = saved?.Name ?? (os == null ? Path.GetFileNameWithoutExtension(local!) : header + " " + os.Version), MaxLength = 80 };
-        var cpu = Number("Processors", suggestion.Cores, 1, host.Cpu);
-        var ram = Number("Memory (MB)", suggestion.Ram, 256, 131072);
-        var disk = Number("Disk (GB)", suggestion.Disk, 1, 2048);
-        var tcg = new CheckBox { Content = "Use slower TCG emulation", IsChecked = saved?.Tcg ?? (!host.Whpx || host.Arch != "X64") };
-        var nat = new CheckBox { Content = "Internet access through NAT", IsChecked = saved?.Nat ?? (os != null && !os.Legacy && os.Family != "Other" && os.Source != "osinfo-db") };
-        var options = Stack(cpu, ram, disk);
-        if (!hyper) { options.Children.Add(tcg); options.Children.Add(nat); }
-        var mode = Choice("Boot mode", ["Install to persistent disk", "Quick live boot · no disk"]);
-        mode.SelectionChanged += (_, _) => disk.IsEnabled = mode.SelectedIndex == 0;
-        if (saved?.Live == true) mode.SelectedIndex = 1;
-        var directory = resume == null ? S.Downloads : Path.GetDirectoryName(resume.Path)!;
-        var path = media != null ? Transfers.Destination(media, directory) : local!;
-        var info = Stack(Label(meta + "\nMachine storage · " + S.Config.Storage), Label(media == null ? path + " · Local, unverified" : new Uri(media.Url).Host + " · SHA-256 verification\nSave to " + Path.GetDirectoryName(path)),
-            Label($"{suggestion.Cores} CPUs  ·  {suggestion.Ram} MB RAM  ·  {suggestion.Disk} GB disk\n" +
-            (hyper ? "Hyper-V" : tcg.IsChecked == true ? "TCG · slower emulation" : "WHPX preferred") + " · Compatibility inferred"), name);
-        if (!hyper) info.Children.Add(mode);
-        info.Children.Add(new Expander { Header = "Advanced resources", Content = options, HorizontalAlignment = HorizontalAlignment.Stretch });
-        var dialog = Dialog(header, info, "Create machine", "Cancel");
-        var choice = await dialog.ShowAsync();
-        if (choice != ContentDialogResult.Primary) return;
-        var requested = new Limits(Capacity.Whole(ram.Value), Capacity.Whole(cpu.Value), Capacity.Whole(disk.Value));
-        if (string.IsNullOrWhiteSpace(name.Text)) throw new IOException("Choose a machine name before continuing.");
-        if (!hyper)
-        {
-            await Tools.Run(S.Machines.Engine, ["--version"], Token);
-            await Tools.Run(Path.Combine(S.Config.Runtime, "qemu-img.exe"), ["--version"], Token);
-        }
-        bool live = mode.SelectedIndex == 1;
-        if (requested.Ram < spec.Ram || requested.Cores < spec.Cores || !live && requested.Disk < spec.Disk)
-            throw new IOException($"Minimum resources · {spec.Ram} MB RAM, {spec.Cores} CPUs, {spec.Disk} GB disk.");
-        var setup = new MachineSetup(os?.Id ?? "", name.Text, requested, live, nat.IsChecked == true, tcg.IsChecked == true,
-            string.IsNullOrEmpty(saved?.DraftId) ? Guid.NewGuid().ToString("N") : saved.DraftId, S.Config.Storage);
-        if (media != null) Capacity.Check(S.Config.Storage, live ? 0 : (long)requested.Disk << 30, path, media.Bytes);
-        S.HostInfo.Check(requested, S.Machines.List().Where(m => m.Active).Select(m => m.Resources), S.Config.Cap, !live);
-        if (media != null)
-        {
-            path = await Download(media, directory, setup);
-            Cancel.Content = "Cancel";
-            Progress.IsIndeterminate = true;
-        }
-        if (hyper) await S.Windows11(name.Text, path, requested, Token);
-        else
-        {
-            var machine = await S.Machines.Create(name.Text, path, requested, live, nat.IsChecked == true, tcg.IsChecked == true, Token, os?.Family ?? "Linux", verified: media);
-            if (media != null)
-            {
-                var key = Transfers.Id(media, Path.GetDirectoryName(path)!, setup);
-                if (S.Db.Get<Transfer>("download", key) is { } completed)
-                    S.Db.Save("download", key, completed with { Setup = null });
-            }
-            Go(MachinesItem);
-            try { await S.Machines.Start(machine.Id, Token); }
-            finally { Draw(); }
-        }
-        Go(MachinesItem);
-        Notice.Text = "Machine started. Wait for the guest display. After installation, shut down and eject the ISO.";
+            }),
+            ("Choose QEMU folder", async () => await Runtime()));
     }
+
+    async Task Create(Release? os, string? local = null, Transfer? resume = null)
+    {
+        if (os == null) { await InstallCustomOs(); return; }
+        var decision = Capabilities.Resolve(os);
+
+        if (os.State == "manual" && os.Family == "Windows")
+        {
+            var winLogo = ResolveLogo(os);
+            var winHeader = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 12 };
+            if (winLogo is not (null or "Other"))
+                winHeader.Children.Add(new Image { Source = new SvgImageSource(new Uri($"ms-appx:///Assets/Platforms/{winLogo}.svg")), Width = 40, Height = 40 });
+            winHeader.Children.Add(new StackPanel
+            {
+                VerticalAlignment = VerticalAlignment.Center,
+                Children =
+                {
+                    new TextBlock { Text = $"Install {os.Name}", FontSize = 20, FontWeight = FontWeights.SemiBold },
+                    new TextBlock { Text = $"Windows · {os.Arch ?? "x86_64"} · {os.LicenseLabel}", FontSize = 12.5, Opacity = 0.72, TextWrapping = TextWrapping.Wrap }
+                }
+            });
+            var body = Stack(
+                winHeader,
+                Label(os.InstallNotes ?? "Windows requires your own licensed ISO from Microsoft. HazeRun never bypasses activation or hardware checks."));
+            var pickBtn = new Button
+            {
+                Content = "Select downloaded ISO & Install",
+                Style = (Style)Application.Current.Resources["AccentButtonStyle"],
+                HorizontalAlignment = HorizontalAlignment.Stretch,
+                Padding = new Thickness(0, 10, 0, 10),
+                CornerRadius = new CornerRadius(6)
+            };
+            var msBtn = new Button
+            {
+                Content = "Open official Microsoft download page",
+                HorizontalAlignment = HorizontalAlignment.Stretch,
+                CornerRadius = new CornerRadius(6)
+            };
+            var cancelWin = new Button
+            {
+                Content = "Cancel",
+                Style = (Style)Application.Current.Resources["SubtleButtonStyle"],
+                HorizontalAlignment = HorizontalAlignment.Center
+            };
+            string winAction = "";
+            var winModal = new ContentDialog { XamlRoot = RootGrid.XamlRoot, Content = body };
+            pickBtn.Click += (_, _) => { winAction = "pick"; winModal.Hide(); };
+            msBtn.Click += (_, _) => { winAction = "ms"; winModal.Hide(); };
+            cancelWin.Click += (_, _) => winModal.Hide();
+            body.Children.Add(pickBtn);
+            body.Children.Add(msBtn);
+            body.Children.Add(cancelWin);
+            await winModal.ShowAsync();
+            if (winAction == "ms") Shell.Browser(os.Url);
+            else if (winAction == "pick") await InstallCustomOs();
+            return;
+        }
+
+        if (decision.Target == "SDK")
+        {
+            var sdkFolderBox = new TextBox { Text = S.Config.Sdk, HorizontalAlignment = HorizontalAlignment.Stretch };
+            var sdkBrowse = new Button { Content = new FontIcon { Glyph = "\uE8B7", FontSize = 15 }, VerticalAlignment = VerticalAlignment.Center };
+            sdkBrowse.Click += async (_, _) => { if (await Pick() is { } f) sdkFolderBox.Text = f; };
+            var sdkFolderRow = new Grid { ColumnSpacing = 8 };
+            sdkFolderRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            sdkFolderRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            Grid.SetColumn(sdkFolderBox, 0); Grid.SetColumn(sdkBrowse, 1);
+            sdkFolderRow.Children.Add(sdkFolderBox); sdkFolderRow.Children.Add(sdkBrowse);
+
+            var aHeader = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 12 };
+            aHeader.Children.Add(new Image { Source = new SvgImageSource(new Uri("ms-appx:///Assets/Platforms/Android.svg")), Width = 40, Height = 40 });
+            aHeader.Children.Add(new StackPanel
+            {
+                VerticalAlignment = VerticalAlignment.Center,
+                Children =
+                {
+                    new TextBlock { Text = $"Install {os.Name}", FontSize = 20, FontWeight = FontWeights.SemiBold },
+                    new TextBlock { Text = $"Android · {(S.HostInfo.Arch == "X64" ? "x86_64" : "arm64-v8a")} · Official SDK Image", FontSize = 12.5, Opacity = 0.72 }
+                }
+            });
+            var aBody = Stack(
+                aHeader,
+                Label("Downloads the matching official Android Emulator system image via SDK Manager, creates a virtual device, and boots it inside HazeRun."),
+                new StackPanel { Spacing = 6, Children = { new TextBlock { Text = "Installation folder (Android SDK)", FontWeight = FontWeights.SemiBold, FontSize = 13 }, sdkFolderRow } });
+            var aConfirm = new Button
+            {
+                Content = "Download & Install",
+                Style = (Style)Application.Current.Resources["AccentButtonStyle"],
+                HorizontalAlignment = HorizontalAlignment.Stretch,
+                Padding = new Thickness(0, 10, 0, 10),
+                CornerRadius = new CornerRadius(6)
+            };
+            var aCancel = new Button
+            {
+                Content = "Cancel",
+                Style = (Style)Application.Current.Resources["SubtleButtonStyle"],
+                HorizontalAlignment = HorizontalAlignment.Center
+            };
+            bool aProceed = false;
+            var aModal = new ContentDialog { XamlRoot = RootGrid.XamlRoot, Content = aBody };
+            aConfirm.Click += (_, _) => { aProceed = true; aModal.Hide(); };
+            aCancel.Click += (_, _) => aModal.Hide();
+            aBody.Children.Add(aConfirm);
+            aBody.Children.Add(aCancel);
+            await aModal.ShowAsync();
+            if (!aProceed) return;
+            var chosenSdk = sdkFolderBox.Text.Trim();
+            if (!string.IsNullOrWhiteSpace(chosenSdk) && chosenSdk != S.Config.Sdk)
+                Save(S.Config with { Sdk = chosenSdk });
+            await InstallAndroidRelease(os, Summary(os));
+            return;
+        }
+
+        if (!os.IsOneClick && local == null)
+        {
+            var msg = $"{os.Name}\nStatus · {os.Status}\nLicence · {os.LicenseLabel}\n\n{decision.Reason}" +
+                      (os.SecurityWarning != null ? $"\n\nSecurity warning: {os.SecurityWarning}" : "") +
+                      $"\n\nOfficial project: {os.Url}";
+            await Menu(os.Name, msg,
+                ("Install Custom OS (use your own image)", InstallCustomOs),
+                ("Open official source", () => Now(() => Shell.Browser(os.Url))));
+            return;
+        }
+
+        // Minimal one-click "Download & Install" dialog matching the user's design.
+        var media = os.Image!;
+        var defaultFolder = resume != null
+            ? Path.GetDirectoryName(resume.Path)!
+            : Path.Combine(S.Config.Storage, string.Concat(os.Name.Where(c => !Path.GetInvalidFileNameChars().Contains(c))).Trim());
+        var folderBox = new TextBox { Text = defaultFolder, HorizontalAlignment = HorizontalAlignment.Stretch };
+        var browseBtn = new Button { Content = new FontIcon { Glyph = "\uE8B7", FontSize = 15 }, VerticalAlignment = VerticalAlignment.Center };
+        browseBtn.Click += async (_, _) => { if (await Pick() is { } picked) folderBox.Text = picked; };
+
+        var logoName = ResolveLogo(os);
+        UIElement headerIcon = logoName is not (null or "Other")
+            ? new Image { Source = new SvgImageSource(new Uri($"ms-appx:///Assets/Platforms/{logoName}.svg")), Width = 40, Height = 40 }
+            : new Border { Width = 40, Height = 40, CornerRadius = new CornerRadius(8), Background = (Microsoft.UI.Xaml.Media.Brush)Application.Current.Resources["LibraryAccentSoft"], Child = new TextBlock { Text = "OS", HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center, FontWeight = FontWeights.SemiBold } };
+
+        var header = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 12 };
+        header.Children.Add(headerIcon);
+        header.Children.Add(new StackPanel
+        {
+            VerticalAlignment = VerticalAlignment.Center,
+            Children =
+            {
+                new TextBlock { Text = $"Install {os.Name}", FontSize = 20, FontWeight = FontWeights.SemiBold },
+                new TextBlock { Text = $"{os.Family} · {os.Arch ?? "x86_64"} · {os.Channel}", FontSize = 12.5, Opacity = 0.72 }
+            }
+        });
+
+        Grid StatRow(string label, string value)
+        {
+            var g = new Grid();
+            g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            g.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            var l = new TextBlock { Text = label, Opacity = 0.75, VerticalAlignment = VerticalAlignment.Center };
+            var v = new TextBlock { Text = value, FontWeight = FontWeights.SemiBold, VerticalAlignment = VerticalAlignment.Center };
+            Grid.SetColumn(l, 0); Grid.SetColumn(v, 1);
+            g.Children.Add(l); g.Children.Add(v);
+            return g;
+        }
+
+        var folderRow = new Grid { ColumnSpacing = 8 };
+        folderRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        folderRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        Grid.SetColumn(folderBox, 0); Grid.SetColumn(browseBtn, 1);
+        folderRow.Children.Add(folderBox); folderRow.Children.Add(browseBtn);
+
+        var etaText = Transfers.EstimateTime(S.Db, media.Bytes) ?? "Measured on download";
+        var content = Stack(
+            header,
+            StatRow("Download size", Size(media.Bytes)),
+            StatRow("Estimated download time", etaText),
+            new StackPanel { Spacing = 6, Children = { new TextBlock { Text = "Installation folder", FontWeight = FontWeights.SemiBold, FontSize = 13 }, folderRow } });
+
+        var confirmBtn = new Button
+        {
+            Content = "Download & Install",
+            Style = (Style)Application.Current.Resources["AccentButtonStyle"],
+            HorizontalAlignment = HorizontalAlignment.Stretch,
+            Padding = new Thickness(0, 10, 0, 10),
+            CornerRadius = new CornerRadius(6)
+        };
+        var cancelBtn = new Button
+        {
+            Content = "Cancel",
+            Style = (Style)Application.Current.Resources["SubtleButtonStyle"],
+            HorizontalAlignment = HorizontalAlignment.Center
+        };
+        bool proceed = false;
+        var modal = new ContentDialog { XamlRoot = RootGrid.XamlRoot, Content = content };
+        confirmBtn.Click += (_, _) => { proceed = true; modal.Hide(); };
+        cancelBtn.Click += (_, _) => modal.Hide();
+        content.Children.Add(confirmBtn);
+        content.Children.Add(cancelBtn);
+        await modal.ShowAsync();
+        if (!proceed) return;
+
+        var host = S.HostInfo;
+        if (host.Runtime == "" || host.Firmware == "")
+        {
+            await EnsureQemuReady();
+            host = S.HostInfo;
+            if (host.Runtime == "" || host.Firmware == "") return;
+        }
+
+        var targetDir = folderBox.Text.Trim();
+        Directory.CreateDirectory(targetDir);
+        var minSpec = os.Recommended ?? os.Minimum ?? new Limits(2048, 2, 24);
+        var autoSpec = host.Suggest(minSpec);
+        bool useTcg = !host.Whpx || host.Arch != "X64";
+        var setup = new MachineSetup(os.Id, os.Name, autoSpec, false, true, useTcg,
+            resume?.Setup?.DraftId is { Length: > 0 } existingDraft ? existingDraft : Guid.NewGuid().ToString("N"), targetDir);
+
+        var destIso = Transfers.Destination(media, targetDir);
+        Capacity.Check(targetDir, (long)autoSpec.Disk << 30, destIso, media.Bytes);
+        host.Check(autoSpec, S.Machines.List().Where(m => m.Active).Select(m => m.Resources), S.Config.Cap, true);
+
+        var isoPath = await Download(media, targetDir, setup, os.Mirrors);
+        Cancel.Content = "Cancel";
+        Progress.IsIndeterminate = true;
+
+        var manager = new Machines(S.Db, host.Runtime, targetDir, S.Config.Cap);
+        var machine = await manager.Create(os.Name, isoPath, autoSpec, false, true, useTcg, Token, os.Family, verified: media);
+        var key = Transfers.Id(media, Path.GetDirectoryName(isoPath)!, setup);
+        if (S.Db.Get<Transfer>("download", key) is { } completed)
+            S.Db.Save("download", key, completed with { Setup = null });
+
+        Go(MachinesItem);
+        try { await manager.Start(machine.Id, Token); }
+        finally { Draw(); }
+        Notice.Text = $"{os.Name} booted into official guest installer. Complete setup inside the VM display.";
+    }
+
     async Task HyperActions(HyperMachine h)
     {
         var status = await h.Run("Status", Token);
@@ -203,6 +411,7 @@ public sealed partial class MainWindow
         S.Db.Save("hyper", h.Id, h with { Status = status.Trim(), VmId = h.Identity() });
         await Menu(h.Name, status + h.Folder + "\nUse Hyper-V Manager for external configuration or recovery.", commands.ToArray());
     }
+
     async Task MachineActions(Machine selected)
     {
         var svc = S.Machines;
@@ -234,46 +443,66 @@ public sealed partial class MainWindow
         {
             Add("Show display", () => Qmp("show"));
             if (m.State == "Monitor unavailable") { await Menu(m.Name, m.Error ?? m.State, cmds.ToArray()); return; }
-            if (m.State == "Paused") Add("Resume", () => Qmp("cont")); else Add("Pause", () => Qmp("stop"));
+            if (m.State == "Paused") Add("Resume", () => Qmp("cont"));
+            else { Add("Pause", () => Qmp("stop")); Add("Save state", () => Qmp("stop")); }
             Add("Restart", async () => { if (await Confirm("Reset machine?", "Unsaved guest work may be lost.", "Restart")) await Qmp("system_reset"); });
-            if (m.State != "Paused") Add("Shut down", () => Qmp("system_powerdown"));
-            Add("Force off", async () => { if (await Confirm("Force off " + m.Name + "?", "Use only if normal shutdown fails. Unsaved guest work may be lost.", "Force off")) await Qmp("quit"); });
+            if (m.State != "Paused") Add("Shutdown", () => Qmp("system_powerdown"));
+            Add("Force off", async () => { if (await Confirm("Force off " + m.Name + "?", "Use only if normal shutdown fails.", "Force off")) await Qmp("quit"); });
         }
         else
         {
-            Add("Start", () => svc.Start(id, Token));
-            Add("Edit resources", async () =>
+            Add("Launch", () => svc.Start(id, Token));
+            Add("Rename", async () =>
+            {
+                var box = new TextBox { Header = "New name", Text = m.Name, MaxLength = 80 };
+                if (await Dialog("Rename machine", box, "Save").ShowAsync() == ContentDialogResult.Primary)
+                    svc.Rename(id, box.Text);
+            });
+            Add("Edit hardware configuration", async () =>
             {
                 var ram = Number("Memory (MB)", m.Resources.Ram, 256, 131072);
                 var cpu = Number("Processors", m.Resources.Cores, 1, 128);
                 var tcg = new CheckBox { Content = "Use slower TCG emulation", IsChecked = m.Tcg };
-                if (await Dialog("Resources", Stack(cpu, ram, tcg), "Save").ShowAsync() == ContentDialogResult.Primary)
+                if (await Dialog("Hardware configuration", Stack(cpu, ram, tcg), "Save").ShowAsync() == ContentDialogResult.Primary)
                     svc.Change(id, new(Capacity.Whole(ram.Value), Capacity.Whole(cpu.Value), m.Resources.Disk), false, tcg.IsChecked);
             });
+            Add("Open installation folder", () => Now(() =>
+            {
+                if (Directory.Exists(m.Folder))
+                    Process.Start(Tools.Start(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "explorer.exe"), [m.Folder]));
+            }));
             if (File.Exists(m.Disk))
             {
                 if (m.Iso != null) Add("Eject ISO", () => Now(() => svc.Change(id, m.Resources, true)));
                 Add("Clone", () => svc.Create(m.Name + " copy", m.Iso, m.Resources, false, m.Nat, m.Tcg, Token, m.Profile, m, m.Verified));
                 Add("Take snapshot", () => svc.Snap(id, false, Token));
                 Add("Restore snapshot", async () => { if (await Confirm("Discard changes since the snapshot?", m.Disk, "Restore")) await svc.Snap(id, true, Token); });
+                Add("Export disk", async () =>
+                {
+                    if (await Pick() is { } folder)
+                    {
+                        var outFile = await svc.Export(id, folder, Token);
+                        Notice.Text = "Exported to " + outFile;
+                    }
+                });
             }
             if (m.Nat) Add("Guest app pairing", async () =>
             {
                 if (S.Db.Get<Pairing>("pair", id) is { } existing)
                 {
-                    if (await Confirm("Revoke pairing?", $"Local port {existing.Port}. Stop the helper inside the guest. Pair again to rotate the key or replace a legacy pairing.", "Unpair")) S.Db.Remove("pair", id);
+                    if (await Confirm("Revoke pairing?", $"Local port {existing.Port}. Stop the helper inside the guest.", "Unpair")) S.Db.Remove("pair", id);
                     return;
                 }
                 var used = S.Db.All<Pairing>("pair").Select(p => p.Port).ToHashSet();
                 var defaultPort = Enumerable.Range(19967, 1000).FirstOrDefault(p => !used.Contains(p), 19967);
                 var port = Number("Local port", defaultPort, 1024, 65535);
                 var cert = new TextBox { Header = "Guest certificate SHA-256", MaxLength = 64 };
-                if (await Dialog("Pair guest helper", Stack(Label("Run the updated helper in this guest first to record its fingerprint. Verify it here. Forward localhost to this guest on the next boot."), cert, port), "Enable").ShowAsync() != ContentDialogResult.Primary) return;
+                if (await Dialog("Pair guest helper", Stack(Label("Run the updated helper in this guest first to record its fingerprint."), cert, port), "Enable").ShowAsync() != ContentDialogResult.Primary) return;
                 var secret = Pairing.Enable(S.Db, id, Capacity.Whole(port.Value), cert.Text.Trim());
                 await Tell("Save this key privately now", "Shown once. Enter in the guest helper after each sign-in.\n" + secret);
             });
             Add("Remove from library", async () => { if (await Confirm("Remove entry only?", "Keep files at " + m.Folder, "Remove")) await svc.Remove(id, false, Token); });
-            if (File.Exists(m.Disk)) Add("Delete machine disk", async () => { if (await Confirm("Permanently delete disk and snapshots?", m.Disk + "\nOriginal ISO will be kept.", "Delete disk")) await svc.Remove(id, true, Token); });
+            if (File.Exists(m.Disk)) Add("Uninstall (delete disk)", async () => { if (await Confirm("Permanently delete disk and snapshots?", m.Disk + "\nOriginal ISO will be kept.", "Delete disk")) await svc.Remove(id, true, Token); });
         }
         var pending = S.Db.Get<string>("checkpoint", id) == null ? "" : "\nCheckpoint interrupted. Inspect the disk offline before continuing.";
         try { await Menu(m.Name, $"{m.State} · {m.Profile}\n{m.Folder}\n{m.Iso ?? "Disk boot"}\n{m.Error}{pending}", cmds.ToArray()); }
@@ -301,26 +530,26 @@ public sealed partial class MainWindow
 
         var abi = S.HostInfo.Arch == "X64" ? "x86_64" : "arm64-v8a";
         var installed = sdk.Images().ToArray();
-        var images = Android.Matching(os.Edition, installed, abi).ToArray();
+        var images = os.Edition != null ? Android.Matching(os.Edition, installed, abi).ToArray() : installed;
         if (images.Length == 0 && sdk.HasCommandLineTools)
         {
-            Notice.Text = $"Checking official Android system images for {os.Edition}…";
-            images = Android.Matching(os.Edition, await sdk.Available(Token), abi).ToArray();
+            Notice.Text = "Checking official Android system images…";
+            var remote = await sdk.Available(Token);
+            images = os.Edition != null ? Android.Matching(os.Edition, remote, abi).ToArray() : remote.Where(p => p.EndsWith(";" + abi)).ToArray();
         }
         if (images.Length == 0)
         {
-            await Menu(os.Name, meta + "\nNo matching phone image for " + os.Edition + " · " + abi +
-                ". Choose a different Android release or manage existing devices.",
+            await Menu(os.Name, meta + $"\nNo matching {abi} system image found in SDK Manager.",
                 ("Manage devices", AndroidDevices));
             return;
         }
-        var choice = Choice("Phone image · API, variant and ABI", images);
-        if (await Dialog(os.Name, Stack(Label(meta), choice), "Continue").ShowAsync() != ContentDialogResult.Primary) return;
+        var choice = Choice("System image · API, variant and ABI", images);
+        if (await Dialog(os.Name, Stack(Label(meta), choice), "Download & Install").ShowAsync() != ContentDialogResult.Primary) return;
         var image = (string)choice.SelectedItem;
         if (!installed.Contains(image))
         {
             if (!await Confirm("Install Android system image",
-                $"Package · {image}\nDestination · {S.Config.Sdk}\n\nDownload and install directly inside HazeRun. Continuing confirms acceptance of the Android Software Development Kit License Agreement.",
+                $"Package · {image}\nDestination · {S.Config.Sdk}\n\nContinuing confirms acceptance of the Android Software Development Kit License Agreement.",
                 "Accept & install")) return;
             Notice.Text = $"Installing {image}…";
             await sdk.InstallPackages([image], licensesApproved: true, Token);
@@ -328,16 +557,9 @@ public sealed partial class MainWindow
                 throw new IOException("Image unavailable after install. Check free space and network access.");
         }
         var safeName = "HazeRun_" + image.Split(';')[1].Replace('-', '_') + "_" + Guid.NewGuid().ToString("N")[..10];
-        var size = new FileInfo(Path.Combine(S.Config.Sdk, image.Replace(';', Path.DirectorySeparatorChar), "system.img")).Length;
-        if (!await Confirm("Create and launch Android device?", $"{image}\nInstalled system image · {Size(size)}\nAVD · {Path.Combine(Android.AvdHome, safeName)}", "Create & start")) return;
         await sdk.Create(safeName, image, Token);
-        vm.Discover = false;
-        vm.Source = "AVD:" + safeName;
-        vm.Installed.Clear();
-        vm.Platform = "All";
-        Go(AppsItem);
+        Go(MachinesItem);
         Notice.Text = $"Launching {safeName}…";
-        await FindApps();
+        await sdk.Ready(safeName, Token);
     }
-
 }

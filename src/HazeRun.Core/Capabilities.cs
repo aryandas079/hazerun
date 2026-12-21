@@ -6,15 +6,18 @@ public record SetupResult(SetupState State, string Reason);
 
 public static class Capabilities
 {
-    public static Decision Resolve(Release r) => r.Route switch
+    public static Decision Resolve(Release r) => r.State switch
     {
-        "SDK" when r.Source == "AOSP" => new("Choose SDK image", "Only matching emulator images can be used.", "SDK", "Android SDK", null, r.Url),
-        "SDK" => new("Open official guide", "Device-specific builds require separate media.", "Guide", "Browser", null, r.Url),
-        "Hyper-V" => new("Check Hyper-V", "Requires licensed Windows media.", "Hyper-V", "Hyper-V", null, r.Url),
-        "Details" => new("Details", "Architecture unsupported by this profile.", "Details", "", null, r.Url),
-        _ when !r.Retired && r.Image != null && r.Arch != null && r.Family != "Windows" =>
-            new("Download verified image", "SHA-256 checked before boot.", "QEMU", "QEMU with BIOS", r.Image.Bytes, r.Image.Evidence),
-        _ => new("Provide ISO", "Supply a trusted x86 or x64 ISO. Publisher unverified.", "QEMU", "QEMU with BIOS", null, r.Url)
+        "verified_download" when !r.Retired && r.Image != null =>
+            new("Download & Install", "Official HTTPS image verified with SHA-256 before boot.", r.Backend, r.Backend, r.Image.Bytes, r.Image.Evidence),
+        "manual" when r.Family == "Windows" =>
+            new("Acquire & Install", "Proprietary Windows requires your own licensed media from Microsoft.", r.Route, r.Route, null, r.Url),
+        _ when r.Backend == "Android Emulator" && r.Family == "Android" && r.State != "source_only" && (r.Id == "aosp-emulator-images" || r.Edition != null) =>
+            new("Download & Install", "Download the official Android Emulator system image via SDK Manager and launch it.", "SDK", "Android SDK", null, r.Url),
+        "source_only" =>
+            new("Details", "Source-only or hardware-specific project; no verified VM binary available.", "Details", "", null, r.Url),
+        _ =>
+            new("Details", "No verified one-click VM binary available yet. You can supply your own trusted image via Install Custom OS.", "Details", "", null, r.Url)
     };
 
     public static SetupResult Local(string provider, Host host, bool sdkPresent) => provider switch

@@ -1,13 +1,19 @@
 # Third-party notices
 
-See assets.csv for the file inventory and SHA-256 values. SVGs use normalized LF line endings. Hold public distribution until source, authorship, modifications and licensing are documented for all files. The optional guest helper uses Python and the guest's OpenSSL installation. Neither runtime is bundled.
+See `assets.csv` for the bundled artwork inventory and SHA-256 digests.
 
-Platform marks identify the respective operating systems. Artwork via Wikimedia Commons includes [Tux](https://commons.wikimedia.org/wiki/File:Tux.svg) by Larry Ewing, created using GIMP, [Windows](https://commons.wikimedia.org/wiki/File:Windows_logo_-_2021.svg) by Microsoft, and Apple's [Apple logo](https://commons.wikimedia.org/wiki/File:Apple_logo_black.svg) and [iOS wordmark](https://commons.wikimedia.org/wiki/File:IOS_wordmark_(2017).svg). The [Android robot](https://commons.wikimedia.org/wiki/File:Android_robot.svg) is reproduced from work created and shared by Google and used according to terms described in the [Creative Commons 3.0 Attribution License](https://creativecommons.org/licenses/by/3.0/).
+## Runtime & Build Dependencies
+HazeRun uses the .NET 8 runtime, Windows App SDK (`Microsoft.WindowsAppSDK`), and `Microsoft.Windows.SDK.BuildTools` under their respective Microsoft licenses. Windows supplies WinSQLite. SQLite is in the public domain (https://www.sqlite.org/copyright.html).
 
-HazeRun uses the .NET runtime, Windows App SDK, Microsoft.Windows.SDK.BuildTools and their build dependencies under their respective Microsoft licenses. See [Windows App SDK](https://github.com/microsoft/WindowsAppSDK) and the license files in each resolved NuGet package. Windows supplies WinSQLite. SQLite is [public domain](https://www.sqlite.org/copyright.html).
+## Operating System Catalogue & Guest Media
+HazeRun does not host, bundle, or redistribute operating system binaries. The catalogue (`Data/catalog.json`) contains metadata derived from the authoritative allowlist (`HAZERUN_EXPANDED_OS_CATALOG_README.md`) and official publisher feeds:
 
-The offline index includes facts extracted from [osinfo-db](https://gitlab.com/libosinfo/osinfo-db) under GPL-2.0-or-later. See osinfo-COPYING.txt in this folder. The importer in tools/Catalog and src/HazeRun.Core/Catalog.cs extracts metadata from the upstream XML without executing or bundling its scripts. Each derived record carries a source URL. The index is separate from the application code.
+- **Linux distributions** — Ubuntu & Ubuntu Flavours, Debian, Linux Mint, Fedora, Arch Linux, Alpine Linux, Rocky Linux, AlmaLinux, CentOS Stream, Void Linux, Kali Linux, Parrot OS, and additional allowlisted open-source Linux projects. Linux distributions contain mixed component licenses (GPL, LGPL, MIT, BSD, Apache, and occasionally firmware); review each image's publisher terms.
+- **Android & AOSP** — Apache-2.0 with GPL and other components. HazeRun excludes unauthorized Google Mobile Services, Play Services, Widevine, and proprietary ARM translation layers. Official SDK images require user acceptance of the Android SDK License Agreement.
+- **BSD & Unix-like / Alternative OS** — FreeBSD, OpenBSD, NetBSD, DragonFly BSD, GhostBSD, Haiku, ReactOS, FreeDOS, OpenIndiana, OmniOS, 9front, SerenityOS, Redox OS, KolibriOS, and MINIX under their respective licenses.
+- **Windows** — Proprietary Microsoft software. User license required. HazeRun does not redistribute Windows images or bypass activation.
 
-Release information comes from the [Alpine Linux releases](https://dl-cdn.alpinelinux.org/alpine/), [Ubuntu releases](https://releases.ubuntu.com/), [Kali images](https://cdimage.kali.org/), [Parrot archive](https://deb.parrot.sh/parrot/iso/), [AOSP build numbers](https://source.android.com/docs/setup/reference/build-numbers) and [Apple security releases](https://support.apple.com/en-us/100100). Android documentation is published under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) where indicated by Google. Version and API identifiers are normalized in this index. Product names and existing social icons identify their respective owners. HazeRun is independent of these providers.
+All product names, trademarks, and logos belong to their respective owners. HazeRun is independent of and not endorsed by any operating system publisher. macOS and iOS are excluded from HazeRun.
 
-No QEMU binary, operating system image, Android SDK component, Apple software, VNC viewer or third-party application installer is distributed in the HazeRun MSIX. Review each provider's license before downloading or running its software.
+## Optional Engines & Guest Helper
+No QEMU binary, operating system image, Android SDK component, OpenJDK binary, or third-party installer is bundled inside the HazeRun MSIX. The optional guest helper (`Scripts/hazerun.py`) requires Python and OpenSSL inside the guest.

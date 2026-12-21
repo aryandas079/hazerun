@@ -343,7 +343,7 @@ public sealed partial class MainWindow
         }
     });
 
-    internal Task BrowseOsFamily(string family) => RunSettingsAction(() => Now(() => Go(OsItem, "", family)));
+    internal Task BrowseOsFamily(string family) => RunSettingsAction(() => Now(() => Go(ItemForFamily(family), "", family)));
 
     internal Task CheckHyperV() => RunSettingsAction(async () =>
     {
@@ -584,7 +584,7 @@ public sealed partial class MainWindow
             SaveState(result);
             SettingsPageView.ShowStatus(provider + " · " + result.Reason, result.State == SetupState.Ready ? InfoBarSeverity.Success : InfoBarSeverity.Warning);
             if (result.State != SetupState.Ready) return;
-            if (await Confirm(provider, result.Reason, "Browse releases")) Go(OsItem, "", osGroup == "Other systems" ? "Other" : osGroup);
+            if (await Confirm(provider, result.Reason, "Browse releases")) Go(osGroup switch { "Windows" => WindowsItem, "Android" => AndroidItem, "Other systems" => AltItem, _ => LinuxItem });
         }
         catch (OperationCanceledException) { SaveState(new(SetupState.Cancelled, "Check cancelled.")); throw; }
         catch { SaveState(new(SetupState.Failed, "Check provider access and configuration.")); throw; }

@@ -43,8 +43,10 @@ public sealed class Transfers(Library db, HttpClient client)
         var uri = Web.Secure(image.Url);
         var evidence = Web.Secure(image.Evidence);
         if (uri.Host is not ("dl-cdn.alpinelinux.org" or "releases.ubuntu.com" or "cdimage.ubuntu.com" or "cdimage.kali.org" or "kali.download" or "deb.parrot.sh"
-                or "cdimage.debian.org" or "laotzu.ftp.acc.umu.se" or "geo.mirror.pkgbuild.com" or "mirrors.edge.kernel.org" or "dl.rockylinux.org" or "repo.almalinux.org" or "download.freebsd.org")
-            || evidence.Host != uri.Host || !uri.AbsolutePath.EndsWith(".iso") || image.Sha256 == null || !Regex.IsMatch(image.Sha256, @"\A[a-fA-F0-9]{64}\z") ||
+                or "cdimage.debian.org" or "laotzu.ftp.acc.umu.se" or "geo.mirror.pkgbuild.com" or "mirrors.edge.kernel.org"
+                or "dl.rockylinux.org" or "repo.almalinux.org" or "download.freebsd.org" or "download.fedoraproject.org"
+                or "mirror.stream.centos.org" or "repo-default.voidlinux.org" or "ftp.openbsd.org" or "distfiles.gentoo.org")
+            || !uri.AbsolutePath.EndsWith(".iso", StringComparison.OrdinalIgnoreCase) || image.Sha256 == null || !Regex.IsMatch(image.Sha256, @"\A[a-fA-F0-9]{64}\z") ||
             image.Bytes is < 1 or > 34359738368) throw new InvalidDataException("Missing official size or checksum. Use manual import.");
     }
     public static string Destination(Media image, string dir)
@@ -60,7 +62,16 @@ public sealed class Transfers(Library db, HttpClient client)
             throw new InvalidDataException("Image size or SHA-256 mismatch. Blocked. Retry with a fresh download.");
         Machines.CheckSignature(path);
     }
-    public async Task<string> Fetch(Media image, string dir, IProgress<Transfer>? progress, CancellationToken ct, MachineSetup? setup = null)
+    public static string? EstimateTime(Library db, long bytes)
+    {
+        var bps = db.Get<double>("settings", "throughput-bps");
+        if (bps < 1000 || bytes <= 0) return null;
+        var secs = (long)Math.Ceiling(bytes / bps);
+        if (secs < 60) return $"~{secs} seconds";
+        var mins = (long)Math.Ceiling(secs / 60d);
+        return mins == 1 ? "~1 minute" : $"~{mins} minutes";
+    }
+    public async Task<string> Fetch(Media image, string dir, IProgress<Transfer>? progress, CancellationToken ct, MachineSetup? setup = null, string[]? mirrors = null)
     {
         var dest = Destination(image, dir);
         Directory.CreateDirectory(dir);
@@ -79,6 +90,7 @@ public sealed class Transfers(Library db, HttpClient client)
         long total = 0;
         void Update(string state, double speed = 0, string? error = null)
         {
+            if (speed >= 10000) db.Save("settings", "throughput-bps", speed);
             var t = new Transfer(image, dest, state, total, speed, error, setup, key, owner.Id, owner.StartTime.ToUniversalTime().Ticks, DateTime.UtcNow);
             db.Save("download", key, t);
             progress?.Report(t);

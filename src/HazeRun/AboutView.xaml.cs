@@ -52,10 +52,11 @@ public sealed partial class AboutView : UserControl
 
     private async void Privacy_Click(object sender, RoutedEventArgs e)
     {
-        await Dialog("Privacy and security",
-            "Your library, machine settings, pairings, pins and recent searches are stored in your Windows profile. Protect this folder and your VM disks. Clear recent searches in Settings.\n\n" +
-            "Discovery sends the search to your selected provider. Catalog refresh, downloads and remote connections contact their respective services. WinGet, Flathub and F-Droid use their online indexes. SSH contacts your selected Mac. Local backups persist until removed and can contain previous searches and private pairing data. Diagnostics export is optional.\n\n" +
-            "Official images require matching SHA-256 checksums. Verify your own media separately. Guest app pairing enables a local forwarded port until you unpair.").ShowAsync();
+        await Dialog("Privacy and licensing",
+            "Your library, machine settings, pairings, pins and recent searches are stored locally in your Windows profile. Protect this folder and your VM disks. Clear recent searches in Settings.\n\n" +
+            "Catalogue metadata updates contact only allowlisted official OS publishers over HTTPS. Guest images download directly from official publishers or authorized mirrors and require SHA-256 verification before boot.\n\n" +
+            "HazeRun's catalogue is mixed: open-source Linux, BSD, Unix-like and alternative systems are labeled individually, while Windows is proprietary and requires your own licensed media. HazeRun does not redistribute Windows images, bypass activation, or include macOS/iOS.\n\n" +
+            "Not yet Microsoft Store certified. Local backups persist until removed and may contain previous searches and pairing data. Diagnostics export is opt-in.").ShowAsync();
     }
 
     private async void Info_Click(object sender, RoutedEventArgs e)

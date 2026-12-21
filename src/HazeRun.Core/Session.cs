@@ -51,13 +51,12 @@ public sealed class Session(Library db)
     {
         Catalog.Errors.Clear();
         var bundled = Path.Combine(data, "catalog.json");
-        var reviewed = Path.Combine(data, "reviewed.txt");
-        if (!File.Exists(Cache) && !File.Exists(bundled)) Catalog.Errors.Add("Bundled catalog missing. Refresh sources or use a trusted ISO.");
-        try { Catalog.Load(File.Exists(Cache) ? Cache : bundled, reviewed); }
+        if (!File.Exists(Cache) && !File.Exists(bundled)) Catalog.Errors.Add("Bundled catalog missing. Refresh sources or use Install Custom OS.");
+        try { Catalog.Load(File.Exists(Cache) ? Cache : bundled); }
         catch (Exception ex) when (File.Exists(Cache) && ex is IOException or System.Text.Json.JsonException or InvalidDataException)
         {
-            Catalog.Load(bundled, reviewed);
-            Catalog.Errors.Add("Cached catalog unreadable. Using bundled data. Refresh sources in Settings.");
+            Catalog.Load(bundled);
+            Catalog.Errors.Add("Cached catalog unreadable. Using bundled data. Refresh catalogue in Settings.");
         }
     }
     public AppEntry ResolvePin(string id)
