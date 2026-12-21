@@ -2,6 +2,7 @@
     x:Class="HazeRun.MainWindow"
     xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:local="using:HazeRun"
     Title="HazeRun">
 
     <Grid x:Name="RootGrid">
@@ -13,7 +14,21 @@
             OpenPaneLength="240"
             IsBackButtonVisible="Collapsed"
             IsSettingsVisible="False">
-            <Grid />
+            <NavigationView.MenuItems>
+                <NavigationViewItem x:Name="HomeItem" Content="Home" Icon="Home" IsSelected="True" />
+                <NavigationViewItem x:Name="SettingsItem" Content="Settings" Icon="Setting" />
+                <NavigationViewItem x:Name="AboutItem" Content="About">
+                    <NavigationViewItem.Icon>
+                        <FontIcon Glyph="&#xE946;" />
+                    </NavigationViewItem.Icon>
+                </NavigationViewItem>
+            </NavigationView.MenuItems>
+
+            <Grid>
+                <Grid x:Name="HomeView" Visibility="{x:Bind HomeItem.IsSelected, Mode=OneWay}" />
+                <Grid x:Name="SettingsView" Visibility="{x:Bind SettingsItem.IsSelected, Mode=OneWay}" />
+                <local:AboutView Margin="0,48,0,0" Visibility="{x:Bind AboutItem.IsSelected, Mode=OneWay}" />
+            </Grid>
         </NavigationView>
 
         <Grid
@@ -21,6 +36,15 @@
             Height="40"
             Margin="48,0,140,0"
             VerticalAlignment="Top"
-            Background="Transparent" />
+            Background="Transparent">
+            <Border Width="64" Height="28" HorizontalAlignment="Left"
+                    Background="White" CornerRadius="6" Padding="5,2">
+                <Border>
+                    <Border.Background>
+                        <ImageBrush ImageSource="ms-appx:///Assets/AppIcon.png" Stretch="UniformToFill" />
+                    </Border.Background>
+                </Border>
+            </Border>
+        </Grid>
     </Grid>
 </Window>

@@ -31,6 +31,7 @@ public sealed partial class MainWindow : Window
         if (appWindow is not null)
         {
             appWindow.Title = "HazeRun";
+            appWindow.SetIcon(System.IO.Path.Combine(AppContext.BaseDirectory, "Assets", "AppIcon.ico"));
             appWindow.Resize(new SizeInt32(1140, 720));
 
             if (appWindow.Presenter is OverlappedPresenter presenter)
