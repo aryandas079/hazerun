@@ -72,14 +72,14 @@ public sealed partial class MainWindow
         Task Source() => Now(() => Shell.Browser(os!.Url));
         if (os?.Route == "Mac")
         {
-            await Menu(header, meta + "\nUse a Mac you control. iOS needs Xcode and a simulator-compatible app.",
-                ("Connect Mac", () => Now(() => Go(RemoteItem))), ("Source", Source)); return;
+            await ShowAppleInstallDialog(os, Source);
+            return;
         }
         if (os?.Route == "SDK")
         {
             if (os.Source == "Reviewed") { await Menu(header, meta + "\nDevice-specific firmware is not an emulator image.", ("Official site", Source)); return; }
-            await Menu(header, meta + "\nAvailability depends on installed SDK images, ABI and device type.",
-                ("Android devices and images", AndroidDevices), ("Source", Source)); return;
+            await InstallAndroidRelease(os, meta, Source);
+            return;
         }
         if (os?.Route == "Details") { await Menu(header, meta + "\nThis architecture is not supported by the current x86 profile.", ("Source", Source)); return; }
         bool hyper = os?.Route == "Hyper-V";
@@ -96,17 +96,48 @@ public sealed partial class MainWindow
         }
         if (!hyper && !File.Exists(S.Machines.Engine))
         {
-            var setup = new List<(string, Func<Task>)>{("Choose QEMU folder",async()=>{if(await Runtime())await Create(os,local,resume);}),
-                ("QEMU for Windows",()=>Now(()=>Shell.Browser("https://www.qemu.org/download/#windows")))};
-            if (os != null) setup.Add(("Official source", Source));
-            await Menu(header, meta + "\nSet up the Windows QEMU distribution with qemu-img, firmware and GTK or SDL.", setup.ToArray()); return;
+            var detectedQemu = DetectQemuFolder();
+            if (!string.IsNullOrEmpty(detectedQemu))
+            {
+                Save(S.Config with { Runtime = detectedQemu });
+            }
+            else
+            {
+                bool hasWinget = File.Exists(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Microsoft", "WindowsApps", "winget.exe"));
+                if (hasWinget && os?.Image != null)
+                {
+                    if (!await Confirm($"Download & install {header}?",
+                        $"{meta}\n\nHazeRun will automatically:\n1. Install QEMU via winget (~190 MB)\n2. Download & verify the official ISO ({Size(os.Image.Bytes)})\n3. Create the virtual machine & launch it",
+                        "Download & install"))
+                        return;
+                    await EnsureQemuInstalled();
+                    if (!File.Exists(S.Machines.Engine)) return;
+                }
+                else
+                {
+                    var setup = new List<(string, Func<Task>)>();
+                    if (hasWinget)
+                    {
+                        setup.Add(("Install QEMU automatically", async () =>
+                        {
+                            await EnsureQemuInstalled();
+                            if (File.Exists(S.Machines.Engine)) await Create(os, local, resume);
+                        }));
+                    }
+                    setup.Add(("Choose QEMU folder", async () => { if (await Runtime()) await Create(os, local, resume); }));
+                    setup.Add(("QEMU for Windows", () => Now(() => Shell.Browser("https://www.qemu.org/download/#windows"))));
+                    if (os != null) setup.Add(("Official source", Source));
+                    await Menu(header, meta + "\nQEMU is required to run this OS. Install it automatically via winget or select an existing folder.", setup.ToArray());
+                    return;
+                }
+            }
         }
         if (hyper) meta += "\nRequires a compatible processor, Windows Hyper-V permissions, Generation 2, UEFI Secure Boot, virtual TPM 2.0 and licensed Windows media.";
         var media = os?.Image;
         if (media == null && local == null)
         {
             await Menu(header, meta + "\nBring a trusted x86 or x64 ISO. HazeRun checks the format but cannot verify its publisher.",
-                ("Choose ISO", async () => { if (await Pick(".iso") is { } iso) await Create(os, iso); }
+                ("Choose downloaded ISO", async () => { if (await Pick(".iso") is { } iso) await Create(os, iso); }
             ),
                 ("View source", os == null ? () => Now(() => Go(OsItem)) : Source)); return;
         }
@@ -219,5 +250,219 @@ public sealed partial class MainWindow
         }
         try { await Menu(m.Name, $"{m.State} · {m.Profile}\n{m.Folder}\n{m.Iso ?? "Disk boot"}\n{m.Error}", cmds.ToArray()); }
         finally { Draw(); }
+    }
+
+    async Task EnsureQemuInstalled()
+    {
+        var winget = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Microsoft", "WindowsApps", "winget.exe");
+        Notice.Text = "Installing QEMU automatically via winget…";
+        await Tools.Run(winget, ["install", "--id", "SoftwareFreedomConservancy.QEMU", "--exact", "--accept-package-agreements", "--accept-source-agreements"], Token, 600);
+        var found = DetectQemuFolder();
+        if (!string.IsNullOrEmpty(found))
+        {
+            Save(S.Config with { Runtime = found });
+            Notice.Text = $"QEMU installed ({found}).";
+        }
+        else
+        {
+            await Tell("QEMU installed", "The QEMU installer finished, but qemu-system-x86_64.exe wasn't found in the standard folders. Pick its folder in Settings → App setup.");
+        }
+    }
+
+    async Task InstallAndroidRelease(Release os, string meta, Func<Task> source)
+    {
+        var sdk = S.Android;
+        if (!File.Exists(sdk.Emulator))
+        {
+            await Menu(os.Name, meta + "\nAndroid Emulator / SDK is not detected on this PC. Install Android Studio first, then pick your SDK folder in Settings.",
+                ("Android Studio download", () => Now(() => Shell.Browser("https://developer.android.com/studio"))),
+                ("Manage Android SDK", AndroidDevices),
+                ("Source", source));
+            return;
+        }
+
+        string apiHint = "";
+        var match = System.Text.RegularExpressions.Regex.Match(os.Name + " " + (os.Edition ?? ""), @"API\s*(?:level\s*)?(\d+)", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+        if (match.Success) apiHint = match.Groups[1].Value;
+
+        if (!await Confirm($"Download & install {os.Name}?",
+            $"{meta}\n\nHazeRun will automatically:\n1. Find or download the matching Android SDK system image\n2. Create a virtual device (AVD)\n3. Launch the Android Emulator",
+            "Download & install"))
+            return;
+
+        Notice.Text = "Checking installed Android SDK images…";
+        var installed = sdk.Images().ToArray();
+        string? image = installed.FirstOrDefault(i => apiHint != "" && i.Contains($"android-{apiHint};"))
+                        ?? installed.FirstOrDefault();
+
+        if (image == null)
+        {
+            Notice.Text = "Fetching available Android system images…";
+            var available = await sdk.Available(Token);
+            if (available.Length == 0)
+                throw new IOException("No Android system images reported. Install Android SDK Command-line Tools and accept licenses in Android Studio.");
+
+            image = available.FirstOrDefault(i => apiHint != "" && i.Contains($"android-{apiHint};") && i.Contains("x86_64"))
+                    ?? available.FirstOrDefault(i => i.Contains("x86_64"))
+                    ?? available[0];
+
+            Notice.Text = $"Downloading {image}…";
+            await sdk.Manager(false, [image], Token);
+        }
+
+        var safeName = "HazeRun_" + System.Text.RegularExpressions.Regex.Replace(os.Name, @"[^A-Za-z0-9_.-]+", "_").Trim('_');
+        var existing = await sdk.Devices(Token);
+        if (!existing.Contains(safeName))
+        {
+            Notice.Text = $"Creating virtual device {safeName}…";
+            await sdk.Create(safeName, image, Token);
+        }
+
+        vm.Discover = false;
+        vm.Source = "AVD:" + safeName;
+        vm.Installed.Clear();
+        vm.Platform = "All";
+        Go(AppsItem);
+        Notice.Text = $"Launching {safeName}…";
+        await FindApps();
+    }
+
+    static (double Gb, string Label) EstimateAppleDownload(Release os)
+    {
+        if (os.Image is { Bytes: > 0 } img)
+        {
+            double exactGb = img.Bytes / 1073741824.0;
+            return (exactGb, Size(img.Bytes));
+        }
+
+        var n = (os.Name + " " + (os.Version ?? "")).ToLowerInvariant();
+        if (os.Family == "iOS")
+        {
+            double gb =
+                n.Contains("ios 12") ? 3.5 :
+                n.Contains("ios 15") ? 7.2 :
+                n.Contains("ios 16") ? 7.6 :
+                n.Contains("ios 17") ? 8.1 :
+                n.Contains("ios 18") ? 8.5 :
+                n.Contains("ios 26") ? 8.8 :
+                n.Contains("ios 27") ? 9.2 :
+                8.5;
+            return (gb, $"~{gb:0.#} GB");
+        }
+
+        double macGb =
+            n.Contains("cheetah") || n.Contains("10.0") ? 0.7 :
+            n.Contains("puma") || n.Contains("10.1") ? 0.7 :
+            n.Contains("jaguar") || n.Contains("10.2") ? 1.4 :
+            n.Contains("panther") || n.Contains("10.3") ? 2.2 :
+            n.Contains("tiger") || n.Contains("10.4") ? 2.8 :
+            n.Contains("snow leopard") || n.Contains("10.6") ? 6.5 :
+            n.Contains("leopard") || n.Contains("10.5") ? 7.0 :
+            n.Contains("lion") || n.Contains("10.7") ? 4.2 :
+            n.Contains("big sur") || n.Contains("11.") ? 12.2 :
+            n.Contains("monterey") || n.Contains("12.") ? 12.5 :
+            n.Contains("ventura") || n.Contains("13.") ? 13.0 :
+            n.Contains("sonoma") || n.Contains("14.") ? 13.8 :
+            n.Contains("sequoia") || n.Contains("15.") ? 14.9 :
+            n.Contains("tahoe") || n.Contains("26.") ? 16.0 :
+            n.Contains("golden gate") || n.Contains("27.") ? 17.0 :
+            14.5;
+        return (macGb, $"~{macGb:0.#} GB");
+    }
+
+    static string FormatEstimatedTime(double gb, double mbPerSecond = 20.0)
+    {
+        int totalSeconds = Math.Max(15, (int)Math.Round(gb * 1024.0 / mbPerSecond));
+        if (totalSeconds < 60) return $"~{totalSeconds} sec";
+        int mins = totalSeconds / 60;
+        int secs = totalSeconds % 60;
+        if (mins >= 5 || secs < 15) return $"~{mins + (secs >= 30 ? 1 : 0)} min";
+        return $"~{mins} min {secs} sec";
+    }
+
+    async Task ShowAppleInstallDialog(Release os, Func<Task> source)
+    {
+        bool isIos = os.Family == "iOS";
+        var (estGb, sizeLabel) = EstimateAppleDownload(os);
+        string timeLabel = FormatEstimatedTime(estGb);
+        string folder = Path.Combine(S.Config.Storage, isIos ? "iOS" : "macOS", System.Text.RegularExpressions.Regex.Replace(os.Name, @"[^A-Za-z0-9_.-]+", "_").Trim('_'));
+
+        var folderText = new TextBlock { Text = folder, FontSize = 12.5, TextWrapping = TextWrapping.Wrap, VerticalAlignment = VerticalAlignment.Center };
+        var changeBtn = new Button { Content = "Change", MinWidth = 84, CornerRadius = new CornerRadius(6) };
+        changeBtn.Click += async (_, _) =>
+        {
+            if (await Pick() is { } picked)
+            {
+                folder = picked;
+                folderText.Text = picked;
+            }
+        };
+
+        var folderRow = new Grid { ColumnSpacing = 10 };
+        folderRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        folderRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        Grid.SetColumn(folderText, 0); folderRow.Children.Add(folderText);
+        Grid.SetColumn(changeBtn, 1); folderRow.Children.Add(changeBtn);
+
+        var statsGrid = new Grid { ColumnSpacing = 14, RowSpacing = 8 };
+        statsGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(150) });
+        statsGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        statsGrid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        statsGrid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+
+        void AddStat(int r, string lbl, string val)
+        {
+            var l = new TextBlock { Text = lbl, FontSize = 12.5, Opacity = 0.72 };
+            var v = new TextBlock { Text = val, FontSize = 13, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold };
+            Grid.SetRow(l, r); Grid.SetColumn(l, 0); statsGrid.Children.Add(l);
+            Grid.SetRow(v, r); Grid.SetColumn(v, 1); statsGrid.Children.Add(v);
+        }
+        AddStat(0, "Total download size", sizeLabel);
+        AddStat(1, "Estimated time", timeLabel);
+
+        var statsCard = new Border
+        {
+            CornerRadius = new CornerRadius(8),
+            Padding = new Thickness(14, 12, 14, 12),
+            Background = (Microsoft.UI.Xaml.Media.Brush)Application.Current.Resources["LibraryAccentSoft"],
+            BorderBrush = (Microsoft.UI.Xaml.Media.Brush)Application.Current.Resources["LibraryAccentBorder"],
+            BorderThickness = new Thickness(1),
+            Child = statsGrid
+        };
+
+        var folderHeader = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6, VerticalAlignment = VerticalAlignment.Center };
+        folderHeader.Children.Add(new TextBlock { Text = "Install folder", FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, FontSize = 13, VerticalAlignment = VerticalAlignment.Center });
+        var infoBtn = new Button
+        {
+            Style = (Style)Application.Current.Resources["SubtleButtonStyle"],
+            Padding = new Thickness(5),
+            CornerRadius = new CornerRadius(12),
+            Content = new FontIcon { Glyph = "\uE946", FontSize = 13, Opacity = 0.75 },
+            Flyout = new Flyout
+            {
+                Content = new TextBlock
+                {
+                    MaxWidth = 320,
+                    FontSize = 12,
+                    TextWrapping = TextWrapping.Wrap,
+                    Text = isIos
+                        ? "Size and time are estimated by major iOS version (assuming ~20 MB/s), since exact byte counts aren't in the offline catalog. Apple does not permit direct third-party iOS Simulator downloads on Windows; Download & install prepares your folder and opens Apple's Xcode page (a Mac with Xcode is required to run iOS)."
+                        : "Size and time are estimated by major macOS version (assuming ~20 MB/s), since exact byte counts aren't in the offline catalog. Apple does not permit direct third-party macOS downloads onto non-Apple Windows hardware; Download & install prepares your folder and opens Apple's download page (a Mac you control is required to run macOS)."
+                }
+            }
+        };
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(infoBtn, "Download details");
+        folderHeader.Children.Add(infoBtn);
+
+        var body = new StackPanel { Spacing = 14, MinWidth = 400 };
+        body.Children.Add(statsCard);
+        body.Children.Add(new StackPanel { Spacing = 6, Children = { folderHeader, folderRow } });
+
+        var dialog = Dialog($"Download & install {os.Name}", body, "Download & install", "Cancel");
+        if (await dialog.ShowAsync() != ContentDialogResult.Primary) return;
+
+        Directory.CreateDirectory(folder);
+        await source();
+        Notice.Text = $"Prepared {folder}. Follow Apple's official download page (Mac required to install/run {os.Name}).";
     }
 }

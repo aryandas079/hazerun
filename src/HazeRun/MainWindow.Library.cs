@@ -227,11 +227,11 @@ public sealed partial class MainWindow
     }
     void ReleaseRow(Release r) => Row("\uE774", r.Name, Summary(r), r.Route switch
     {
-        "Mac" => "Connect Mac",
-        "SDK" => "View options",
+        "Mac" => "Download & install",
+        "SDK" => "Download & install",
         "Details" => "Details",
-        "Hyper-V" => "Check Hyper-V",
-        _ => r.Image == null ? "Provide media" : "View image"
+        "Hyper-V" => "Download & install",
+        _ => "Download & install"
     }, () => Create(r), ResolveLogo(r));
     static string? ResolveLogo(Release r)
     {

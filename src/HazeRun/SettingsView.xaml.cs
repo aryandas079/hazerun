@@ -288,23 +288,25 @@ public sealed partial class SettingsView : UserControl
         if (_host == null) return;
         var cfg = _host.CurrentSession.Config;
         var hostInfo = _host.CurrentSession.HostInfo;
-        bool qemuReady = File.Exists(_host.CurrentSession.Machines.Engine);
+        var detectedQemu = _host.DetectQemuFolder();
+        bool qemuReady = !string.IsNullOrEmpty(detectedQemu);
         bool androidReady = File.Exists(_host.CurrentSession.Android.Emulator);
+        bool biosReady = !string.IsNullOrEmpty(hostInfo.Firmware);
 
         PcSummaryText.Text = $"{hostInfo.Arch}  ·  {hostInfo.Cpu} CPUs  ·  {Size((long)hostInfo.FreeRam << 20)} RAM free  ·  {Size(hostInfo.FreeDisk)} disk free";
 
         PcStatusChips.Children.Clear();
         PcStatusChips.Children.Add(StatusChip(hostInfo.Whpx ? "WHPX Ready" : "TCG Fallback", hostInfo.Whpx));
-        PcStatusChips.Children.Add(StatusChip(qemuReady ? "QEMU Detected" : "QEMU Not Set", qemuReady));
+        PcStatusChips.Children.Add(StatusChip(qemuReady ? "QEMU Ready" : "QEMU Not Set", qemuReady));
         PcStatusChips.Children.Add(StatusChip(androidReady ? "Android SDK Ready" : "Android SDK Not Set", androidReady));
-        PcStatusChips.Children.Add(StatusChip(hostInfo.Firmware == "" ? "BIOS Missing" : "Firmware Ready", hostInfo.Firmware != ""));
+        PcStatusChips.Children.Add(StatusChip(biosReady ? "BIOS Ready" : (qemuReady ? "BIOS Missing" : "BIOS Pending"), biosReady));
 
         SetupRows.Children.Clear();
 
-        var qemuActions = ActionStack(
-            SubtleButton("Download info", () => _ = _host.OpenExternal("https://www.qemu.org/download/#windows")),
-            PrimaryOrSecondary("Configure", () => _ = _host.ChooseQemuRuntime()));
-        AddSettingRow(SetupRows, "\uE7F4", "QEMU runtime", qemuReady ? cfg.Runtime : "Choose a trusted x64 QEMU folder with qemu-img.exe and qemu-system-x86_64.exe.", qemuActions, "qemu runtime engine emulator whpx bios");
+        AddSettingRow(SetupRows, "\uE7F4", "QEMU runtime",
+            qemuReady ? detectedQemu : "Not detected yet. Click Configure to install via winget, auto-detect, or choose a folder.",
+            PrimaryOrSecondary("Configure", () => _ = _host.ConfigureQemuRuntime()),
+            "qemu runtime engine emulator whpx bios install detect");
 
         var storageActions = ActionStack(
             SubtleButton("Open", () => _ = _host.OpenStorageFolder()),
@@ -356,22 +358,19 @@ public sealed partial class SettingsView : UserControl
     private void BuildConnectionRows()
     {
         if (_host == null) return;
-        var cfg = _host.CurrentSession.Config;
+        var detectedVnc = _host.DetectTigerVncExe();
+        bool vncReady = !string.IsNullOrEmpty(detectedVnc);
         ConnectionRows.Children.Clear();
 
-        var vncButtons = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6, VerticalAlignment = VerticalAlignment.Center };
-        if (cfg.Viewer != "")
-            vncButtons.Children.Add(SubtleButton("Clear", () => _ = _host.ClearVncViewer()));
-        vncButtons.Children.Add(PrimaryOrSecondary("Choose", () => _ = _host.ChooseVncViewer()));
-
+        var vncBtn = PrimaryOrSecondary(vncReady ? "Configure" : "Download & install", () => _ = _host.ConfigureTigerVnc());
         AddSettingRow(ConnectionRows, "\uE8AF", "TigerVNC viewer",
-            cfg.Viewer == "" ? "Select a trusted vncviewer.exe for encrypted SSH display tunnels." : cfg.Viewer,
-            vncButtons, "tigervnc vnc viewer ssh remote display");
+            vncReady ? $"Detected · {detectedVnc}" : "Install TigerVNC (~15 MB via winget) or select vncviewer.exe for encrypted SSH display tunnels.",
+            vncBtn, "tigervnc vnc viewer ssh remote display install download");
 
         AddSettingRow(ConnectionRows, "\uE8A7", "Guest helper",
-            "Copy hazerun.py to a trusted guest machine for optional app launching.",
-            PrimaryOrSecondary("Show file", () => _ = _host.RevealGuestHelper()),
-            "guest helper hazerun.py python pairing");
+            "Save hazerun.py to a writable folder or copy it to clipboard to run inside your guest machine.",
+            PrimaryOrSecondary("Setup", () => _ = _host.SetupGuestHelper()),
+            "guest helper hazerun.py python pairing save install copy");
     }
 
     private void BuildMaintenanceRows()
@@ -604,15 +603,16 @@ public sealed partial class SettingsView : UserControl
 
     private Border StatusChip(string text, bool ok)
     {
-        var dotColor = ok
-            ? (Brush)Application.Current.Resources["SystemFillColorSuccessBrush"]
-            : (Brush)Application.Current.Resources["SystemFillColorCautionBrush"];
+        bool dark = _host?.IsDarkTheme ?? false;
+        var dotColor = MainWindow.Solid(ok
+            ? Windows.UI.Color.FromArgb(255, 34, 197, 94)
+            : Windows.UI.Color.FromArgb(255, 245, 158, 11));
         return new Border
         {
             CornerRadius = new CornerRadius(12),
             Padding = new Thickness(10, 4, 10, 4),
-            Background = (Brush)Application.Current.Resources["SubtleFillColorSecondaryBrush"],
-            BorderBrush = (Brush)Application.Current.Resources["ControlStrokeColorDefaultBrush"],
+            Background = MainWindow.Solid(dark ? Windows.UI.Color.FromArgb(24, 255, 255, 255) : Windows.UI.Color.FromArgb(14, 0, 0, 0)),
+            BorderBrush = MainWindow.Solid(dark ? Windows.UI.Color.FromArgb(36, 255, 255, 255) : Windows.UI.Color.FromArgb(24, 0, 0, 0)),
             BorderThickness = new Thickness(1),
             Child = new StackPanel
             {
@@ -621,7 +621,14 @@ public sealed partial class SettingsView : UserControl
                 Children =
                 {
                     new Microsoft.UI.Xaml.Shapes.Ellipse { Width = 7, Height = 7, Fill = dotColor, VerticalAlignment = VerticalAlignment.Center },
-                    new TextBlock { Text = text, FontSize = 11.5, FontWeight = FontWeights.SemiBold, VerticalAlignment = VerticalAlignment.Center }
+                    new TextBlock
+                    {
+                        Text = text,
+                        FontSize = 11.5,
+                        FontWeight = FontWeights.SemiBold,
+                        Foreground = MainWindow.Solid(dark ? Colors.White : Windows.UI.Color.FromArgb(225, 0, 0, 0)),
+                        VerticalAlignment = VerticalAlignment.Center
+                    }
                 }
             }
         };

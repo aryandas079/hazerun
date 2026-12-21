@@ -56,25 +56,108 @@ public sealed partial class MainWindow
         }
     }
 
+    internal string DetectQemuFolder()
+    {
+        var candidates = new List<string>();
+        if (!string.IsNullOrWhiteSpace(S.Config.Runtime)) candidates.Add(S.Config.Runtime);
+        candidates.Add(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "qemu"));
+        candidates.Add(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86), "qemu"));
+        candidates.Add(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "scoop", "apps", "qemu", "current"));
+        candidates.Add(@"C:\tools\qemu");
+        candidates.AddRange((Environment.GetEnvironmentVariable("PATH") ?? "").Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries));
+
+        foreach (var dir in candidates.Distinct(StringComparer.OrdinalIgnoreCase))
+        {
+            if (Path.IsPathFullyQualified(dir) &&
+                File.Exists(Path.Combine(dir, "qemu-system-x86_64.exe")) &&
+                File.Exists(Path.Combine(dir, "qemu-img.exe")))
+            {
+                return dir;
+            }
+        }
+        return "";
+    }
+
     internal async Task ShowPcCheckDialog()
     {
+        var detectedQemu = DetectQemuFolder();
+        if (!string.IsNullOrEmpty(detectedQemu) && !string.Equals(S.Config.Runtime, detectedQemu, StringComparison.OrdinalIgnoreCase))
+        {
+            Save(S.Config with { Runtime = detectedQemu });
+        }
+
         var host = S.HostInfo;
+        SettingsPageView.Refresh(this);
+        var biosStatus = !string.IsNullOrEmpty(host.Firmware)
+            ? host.Firmware
+            : (string.IsNullOrEmpty(detectedQemu) ? "Pending (install QEMU)" : "Not found in QEMU folder");
+
         var report =
             $"Architecture · {host.Arch}\n" +
             $"Processors · {host.Cpu}\n" +
             $"Available RAM · {Size((long)host.FreeRam << 20)}\n" +
-            $"Free storage · {Size(host.FreeDisk)}\n\n" +
-            $"WHPX · {(host.Whpx ? "Available (hardware acceleration)" : "Unavailable (TCG software fallback)")}\n" +
-            $"QEMU runtime · {(File.Exists(S.Machines.Engine) ? S.Config.Runtime : "Not configured")}\n" +
-            $"Firmware · {(host.Firmware == "" ? "BIOS not detected" : host.Firmware)}\n" +
-            $"Android Emulator · {(File.Exists(S.Android.Emulator) ? "Detected" : "Check SDK folder")}";
+            $"Free storage · {Size(host.FreeDisk)} ({S.Config.Storage})\n\n" +
+            $"WHPX · {(host.Whpx ? "Ready (hardware acceleration)" : "Unavailable (TCG software fallback)")}\n" +
+            $"QEMU runtime · {(string.IsNullOrEmpty(detectedQemu) ? "Not installed / not set" : detectedQemu)}\n" +
+            $"Firmware / BIOS · {biosStatus}\n" +
+            $"Android Emulator · {(File.Exists(S.Android.Emulator) ? S.Config.Sdk : "Not detected")}";
         await Tell("This PC check", report);
     }
 
-    internal Task ChooseQemuRuntime() => RunSettingsAction(async () =>
+    internal Task ConfigureQemuRuntime() => RunSettingsAction(async () =>
     {
-        if (await Runtime())
-            SettingsPageView.ShowStatus("QEMU runtime folder saved.", InfoBarSeverity.Success);
+        var detected = DetectQemuFolder();
+        bool hasWinget = File.Exists(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Microsoft", "WindowsApps", "winget.exe"));
+
+        var actions = new List<(string, Func<Task>)>();
+        if (hasWinget && string.IsNullOrEmpty(detected))
+        {
+            actions.Add(("Install QEMU via winget", async () =>
+            {
+                var winget = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Microsoft", "WindowsApps", "winget.exe");
+                SettingsPageView.ShowStatus("Installing QEMU via winget…", InfoBarSeverity.Informational);
+                await Tools.Run(winget, ["install", "--id", "SoftwareFreedomConservancy.QEMU", "--exact", "--accept-package-agreements", "--accept-source-agreements"], Token, 600);
+                var found = DetectQemuFolder();
+                if (!string.IsNullOrEmpty(found))
+                {
+                    Save(S.Config with { Runtime = found });
+                    SettingsPageView.ShowStatus($"QEMU installed and configured ({found}).", InfoBarSeverity.Success);
+                }
+                else
+                {
+                    SettingsPageView.ShowStatus("QEMU installer finished. Choose its folder if installed in a custom path.", InfoBarSeverity.Warning);
+                }
+            }));
+        }
+
+        actions.Add(("Auto-detect QEMU", () =>
+        {
+            var found = DetectQemuFolder();
+            if (!string.IsNullOrEmpty(found))
+            {
+                Save(S.Config with { Runtime = found });
+                SettingsPageView.ShowStatus($"QEMU detected at {found}.", InfoBarSeverity.Success);
+            }
+            else
+            {
+                SettingsPageView.ShowStatus("QEMU not found in Program Files, PATH, Scoop, or C:\\tools\\qemu.", InfoBarSeverity.Warning);
+            }
+            return Task.CompletedTask;
+        }));
+
+        actions.Add(("Choose folder…", async () =>
+        {
+            if (await Runtime())
+                SettingsPageView.ShowStatus("QEMU runtime folder saved.", InfoBarSeverity.Success);
+        }));
+
+        actions.Add(("Official download page", () => Now(() => Shell.Browser("https://www.qemu.org/download/#windows"))));
+
+        var info = string.IsNullOrEmpty(detected)
+            ? "QEMU is not detected yet. Install it with winget, auto-detect an existing installation, or select the folder containing qemu-img.exe and qemu-system-x86_64.exe."
+            : $"Current QEMU runtime:\n{detected}";
+
+        await Menu("QEMU runtime", info, actions.ToArray());
     });
 
     internal Task ChangeStorageFolder() => RunSettingsAction(async () =>
@@ -100,12 +183,50 @@ public sealed partial class MainWindow
     {
         var cfg = S.Config;
         var host = S.HostInfo;
-        var ram = Number("Combined memory (MB)", cfg.Cap.Ram, 256, 524288);
-        var cpu = Number("Combined processors", cfg.Cap.Cores, 1, host.Cpu);
-        if (await Dialog("Resource limits", Stack(ram, cpu), "Save").ShowAsync() == ContentDialogResult.Primary)
+        var recRam = Math.Clamp(host.FreeRam / 2 / 256 * 256, 2048, 8192);
+        var recCpu = Math.Max(1, host.Cpu - 1);
+
+        var ram = new NumberBox
         {
-            Save(cfg with { Cap = new((int)ram.Value, (int)cpu.Value, 64) });
-            SettingsPageView.ShowStatus("Resource limits updated.", InfoBarSeverity.Success);
+            Header = "Combined memory limit (MB)",
+            Value = cfg.Cap.Ram,
+            Minimum = 256,
+            Maximum = 524288,
+            SpinButtonPlacementMode = NumberBoxSpinButtonPlacementMode.Inline,
+            HorizontalAlignment = HorizontalAlignment.Stretch
+        };
+        var cpu = new NumberBox
+        {
+            Header = $"Combined processor limit (1–{host.Cpu})",
+            Value = Math.Clamp(cfg.Cap.Cores, 1, host.Cpu),
+            Minimum = 1,
+            Maximum = host.Cpu,
+            SpinButtonPlacementMode = NumberBoxSpinButtonPlacementMode.Inline,
+            HorizontalAlignment = HorizontalAlignment.Stretch
+        };
+
+        var hint = new TextBlock
+        {
+            Text = $"Available now: {Size((long)host.FreeRam << 20)} RAM · {host.Cpu} CPUs (recommended: {recRam} MB, {recCpu} CPUs).",
+            FontSize = 12,
+            Opacity = 0.78,
+            TextWrapping = TextWrapping.Wrap
+        };
+
+        var dialog = Dialog("Resource limits", Stack(ram, cpu, hint), "Save", "Cancel");
+        dialog.SecondaryButtonText = "Recommended";
+        var result = await dialog.ShowAsync();
+        if (result == ContentDialogResult.Secondary)
+        {
+            Save(cfg with { Cap = new(recRam, recCpu, cfg.Cap.Disk) });
+            SettingsPageView.ShowStatus($"Applied recommended limits ({recRam} MB, {recCpu} CPUs).", InfoBarSeverity.Success);
+        }
+        else if (result == ContentDialogResult.Primary)
+        {
+            int newRam = (int)Math.Clamp(double.IsNaN(ram.Value) ? recRam : ram.Value, 256, 524288);
+            int newCpu = (int)Math.Clamp(double.IsNaN(cpu.Value) ? recCpu : cpu.Value, 1, host.Cpu);
+            Save(cfg with { Cap = new(newRam, newCpu, cfg.Cap.Disk) });
+            SettingsPageView.ShowStatus($"Resource limits saved ({newRam} MB, {newCpu} CPUs).", InfoBarSeverity.Success);
         }
     });
 
@@ -132,26 +253,139 @@ public sealed partial class MainWindow
 
     internal Task ChooseCustomIso() => RunSettingsAction(() => Create(null));
 
-    internal Task ChooseVncViewer() => RunSettingsAction(async () =>
+    internal string DetectTigerVncExe()
     {
-        if (await Pick(".exe") is { } exe)
+        var candidates = new List<string>();
+        if (!string.IsNullOrWhiteSpace(S.Config.Viewer)) candidates.Add(S.Config.Viewer);
+        candidates.Add(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "TigerVNC", "vncviewer.exe"));
+        candidates.Add(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86), "TigerVNC", "vncviewer.exe"));
+        candidates.Add(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "scoop", "apps", "tigervnc", "current", "vncviewer.exe"));
+        candidates.Add(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), "chocolatey", "bin", "vncviewer.exe"));
+        foreach (var dir in (Environment.GetEnvironmentVariable("PATH") ?? "").Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries))
         {
-            Save(S.Config with { Viewer = exe });
-            SettingsPageView.ShowStatus("TigerVNC viewer updated.", InfoBarSeverity.Success);
+            if (Path.IsPathFullyQualified(dir))
+            {
+                candidates.Add(Path.Combine(dir, "vncviewer.exe"));
+                candidates.Add(Path.Combine(dir, "tigervnc.exe"));
+            }
         }
+        return candidates.FirstOrDefault(p => Path.IsPathFullyQualified(p) && File.Exists(p)) ?? "";
+    }
+
+    internal Task ConfigureTigerVnc() => RunSettingsAction(async () =>
+    {
+        var detected = DetectTigerVncExe();
+        bool hasWinget = File.Exists(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Microsoft", "WindowsApps", "winget.exe"));
+
+        var actions = new List<(string, Func<Task>)>();
+        if (hasWinget && string.IsNullOrEmpty(detected))
+        {
+            actions.Add(("Download & install TigerVNC via winget", async () =>
+            {
+                var winget = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Microsoft", "WindowsApps", "winget.exe");
+                SettingsPageView.ShowStatus("Installing TigerVNC (TigerVNC.TigerVNC) via winget…", InfoBarSeverity.Informational);
+                await Tools.Run(winget, ["install", "--id", "TigerVNC.TigerVNC", "--exact", "--accept-package-agreements", "--accept-source-agreements"], Token, 300);
+                var found = DetectTigerVncExe();
+                if (!string.IsNullOrEmpty(found))
+                {
+                    Save(S.Config with { Viewer = found });
+                    SettingsPageView.ShowStatus($"TigerVNC installed and configured ({found}).", InfoBarSeverity.Success);
+                }
+                else
+                {
+                    SettingsPageView.ShowStatus("TigerVNC installer finished. Select vncviewer.exe if installed in a custom path.", InfoBarSeverity.Warning);
+                }
+            }));
+        }
+
+        actions.Add(("Auto-detect TigerVNC", () =>
+        {
+            var found = DetectTigerVncExe();
+            if (!string.IsNullOrEmpty(found))
+            {
+                Save(S.Config with { Viewer = found });
+                SettingsPageView.ShowStatus($"TigerVNC detected at {found}.", InfoBarSeverity.Success);
+            }
+            else
+            {
+                SettingsPageView.ShowStatus("TigerVNC not found in Program Files, Scoop, Chocolatey, or PATH.", InfoBarSeverity.Warning);
+            }
+            return Task.CompletedTask;
+        }));
+
+        actions.Add(("Choose vncviewer.exe…", async () =>
+        {
+            if (await Pick(".exe") is { } exe)
+            {
+                Save(S.Config with { Viewer = exe });
+                SettingsPageView.ShowStatus("TigerVNC viewer updated.", InfoBarSeverity.Success);
+            }
+        }));
+
+        actions.Add(("Official download page", () => Now(() => Shell.Browser("https://tigervnc.org/"))));
+
+        if (!string.IsNullOrEmpty(S.Config.Viewer))
+        {
+            actions.Add(("Clear configured path", () =>
+            {
+                Save(S.Config with { Viewer = "" });
+                SettingsPageView.ShowStatus("TigerVNC viewer cleared.", InfoBarSeverity.Informational);
+                return Task.CompletedTask;
+            }));
+        }
+
+        var info = string.IsNullOrEmpty(detected)
+            ? "TigerVNC is not installed yet. Install it automatically via winget (~15 MB), auto-detect an existing copy, or choose vncviewer.exe."
+            : $"Current TigerVNC viewer:\n{detected}";
+
+        await Menu("TigerVNC viewer", info, actions.ToArray());
     });
 
-    internal Task ClearVncViewer() => RunSettingsAction(() =>
+    internal Task SetupGuestHelper() => RunSettingsAction(async () =>
     {
-        Save(S.Config with { Viewer = "" });
-        return Task.CompletedTask;
-    }, "TigerVNC viewer cleared.");
+        var bundled = Path.Combine(AppContext.BaseDirectory, "Scripts", "hazerun.py");
+        if (!File.Exists(bundled))
+            throw new FileNotFoundException("Bundled hazerun.py was not found.");
 
-    internal Task RevealGuestHelper() => RunSettingsAction(() =>
-    {
-        Process.Start(Tools.Start(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "explorer.exe"),
-            ["/select,", Path.Combine(AppContext.BaseDirectory, "Scripts", "hazerun.py")]));
-        return Task.CompletedTask;
+        var defaultDir = Path.Combine(S.Config.Storage, "Tools");
+        var defaultDest = Path.Combine(defaultDir, "hazerun.py");
+
+        await Menu("Guest helper (hazerun.py)",
+            "Save a writable copy of hazerun.py or copy it to your clipboard to run inside a trusted guest VM.",
+            ("Save to Tools folder & open", () =>
+            {
+                Directory.CreateDirectory(defaultDir);
+                File.Copy(bundled, defaultDest, overwrite: true);
+                Process.Start(Tools.Start(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "explorer.exe"),
+                    ["/select,", defaultDest]));
+                SettingsPageView.ShowStatus($"Saved hazerun.py to {defaultDest}.", InfoBarSeverity.Success);
+                return Task.CompletedTask;
+            }),
+            ("Save to custom folder…", async () =>
+            {
+                if (await Pick() is not { } picked) return;
+                var dest = Path.Combine(picked, "hazerun.py");
+                File.Copy(bundled, dest, overwrite: true);
+                Process.Start(Tools.Start(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "explorer.exe"),
+                    ["/select,", dest]));
+                SettingsPageView.ShowStatus($"Saved hazerun.py to {dest}.", InfoBarSeverity.Success);
+            }),
+            ("Copy run command (python3 hazerun.py)", () =>
+            {
+                var dp = new Windows.ApplicationModel.DataTransfer.DataPackage();
+                dp.SetText("python3 hazerun.py");
+                Windows.ApplicationModel.DataTransfer.Clipboard.SetContent(dp);
+                SettingsPageView.ShowStatus("Copied 'python3 hazerun.py' to clipboard.", InfoBarSeverity.Success);
+                return Task.CompletedTask;
+            }),
+            ("Copy script contents", () =>
+            {
+                var dp = new Windows.ApplicationModel.DataTransfer.DataPackage();
+                dp.SetText(File.ReadAllText(bundled));
+                Windows.ApplicationModel.DataTransfer.Clipboard.SetContent(dp);
+                SettingsPageView.ShowStatus("Copied hazerun.py contents to clipboard.", InfoBarSeverity.Success);
+                return Task.CompletedTask;
+            }));
     });
 
     internal Task RefreshCatalogFromSettings() => RunSettingsAction(async () =>
@@ -201,9 +435,11 @@ public sealed partial class MainWindow
     {
         var host = S.HostInfo;
         var cfg = S.Config;
-        bool qemuReady = File.Exists(S.Machines.Engine);
+        var detectedQemuForSetup = DetectQemuFolder();
+        bool qemuReady = !string.IsNullOrEmpty(detectedQemuForSetup);
         bool androidReady = File.Exists(S.Android.Emulator);
-        bool vncReady = !string.IsNullOrWhiteSpace(cfg.Viewer) && File.Exists(cfg.Viewer);
+        var detectedVncForSetup = DetectTigerVncExe();
+        bool vncReady = !string.IsNullOrEmpty(detectedVncForSetup);
         bool sshReady = File.Exists(Path.Combine(Environment.SystemDirectory, "OpenSSH", "ssh.exe"));
         bool wslReady = File.Exists(Tools.SystemExe("wsl.exe"));
 
