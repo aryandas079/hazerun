@@ -1,0 +1,10 @@
+using HazeRun.Core;
+var catalog = new Catalog();
+const string target = "src/HazeRun/Data/catalog.json";
+catalog.Load(target, "src/HazeRun/Data/reviewed.txt");
+using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(3));
+await catalog.Refresh(target, timeout.Token);
+Console.WriteLine(catalog.Summary);
+Console.WriteLine($"{catalog.Items.Count} records, {catalog.Items.Count(i => i.Image != null)} verified download definitions");
+foreach (var message in catalog.Errors) Console.Error.WriteLine(message);
+return catalog.Errors.Count == 0 ? 0 : 1;

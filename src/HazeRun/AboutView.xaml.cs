@@ -52,15 +52,16 @@ public sealed partial class AboutView : UserControl
     private async void Privacy_Click(object sender, RoutedEventArgs e)
     {
         await Dialog("Privacy and security",
-            "HazeRun displays app details and the license locally. It does not collect usage data.\n\n" +
-            "Opening a link takes you to GitHub, LinkedIn or Microsoft Store. Each service applies its own privacy policy.").ShowAsync();
+            "Your library, machine settings, pairings, pins and recent searches are stored in your Windows profile. Protect this folder and your VM disks. Clear recent searches in Settings.\n\n" +
+            "Discovery sends the search to your selected provider. Catalog refresh, downloads and remote connections contact their respective services. Start menu inventory stays on this PC.\n\n" +
+            "Official images require matching SHA-256 checksums. Verify your own media separately. Guest app pairing enables a local forwarded port until you unpair.").ShowAsync();
     }
 
     private async void Info_Click(object sender, RoutedEventArgs e)
     {
         var guide = Dialog("Guide and license",
-            "Use the menu in the upper left to switch between Home, Settings and About. " +
-            "Select the information icon beside HazeRun to check your version and architecture.\n\n" +
+            "Choose your QEMU folder and storage in Settings. Browse Operating Systems, choose a release or ISO, then select Create machine. For a persistent installation, install inside the guest, shut down, eject the ISO in My Machines and start again.\n\n" +
+            "Press Ctrl+K to search Home. In Applications, choose Installed and select a target. Pin apps to open them again from Home.\n\n" +
             "To report a problem, choose Report an issue and include your version and steps to reproduce it.\n\n" +
             "HazeRun is licensed under the Apache License, Version 2.0.");
         guide.PrimaryButtonText = "Read license";

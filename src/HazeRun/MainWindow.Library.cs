@@ -1,0 +1,283 @@
+using HazeRun.Core;
+using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Input;
+using System.Diagnostics;
+using System.IO;
+using Windows.Storage.Pickers;
+using Windows.System;
+using WinRT.Interop;
+using static HazeRun.LibraryViewModel;
+
+namespace HazeRun;
+
+public sealed partial class MainWindow
+{
+    LibraryViewModel vm = null!;
+    Session S => vm.Session;
+    CancellationTokenSource? operation;
+    CancellationToken Token => operation?.Token ?? default;
+    readonly Stack<(NavigationViewItem page, string query, string family)> history = new();
+    NavigationViewItem page = null!;
+    readonly List<LibraryRow> rows = [];
+    Func<Task>? main;
+    bool navigating;
+    string? machineState;
+    static string Fingerprint(IEnumerable<Machine> machines) => string.Join("|", machines.Select(m => $"{m.Id}:{m.Pid}:{m.State}:{m.Error}"));
+    static Visibility Vis(bool yes) => yes ? Visibility.Visible : Visibility.Collapsed;
+    static Task Now(Action act) { act(); return Task.CompletedTask; }
+
+    void InitializeLibrary(Session session, string? pin)
+    {
+        vm = new(session);
+        page = HomeItem;
+        Primary.Click += (_, _) => Run(main);
+        Cancel.Click += (_, _) => operation?.Cancel();
+        Back.Click += (_, _) => Previous();
+        Results.ItemClick += (_, e) => Run(((LibraryRow)e.ClickedItem).Invoke);
+        NavView.ItemInvoked += (_, e) => { if (e.InvokedItemContainer is NavigationViewItem target) Go(target); };
+        Search.TextChanged += (_, e) =>
+        {
+            if (e.Reason != AutoSuggestionBoxTextChangeReason.UserInput || navigating) return;
+            vm.Query = Search.Text;
+            if (page == AppsItem && vm.Discover) vm.Found.Clear();
+            Draw();
+        };
+        Search.QuerySubmitted += (_, e) =>
+        {
+            vm.Query = e.QueryText; vm.Remember();
+            if (page == AppsItem && vm.Discover) Run(FindApps); else Draw();
+        };
+        Search.GotFocus += (_, _) => Search.ItemsSource = S.Db.Get<string[]>("settings", "recent");
+        var key = new KeyboardAccelerator { Key = VirtualKey.K, Modifiers = VirtualKeyModifiers.Control };
+        key.Invoked += (_, e) => { Go(HomeItem); Search.Focus(FocusState.Keyboard); e.Handled = true; };
+        RootGrid.KeyboardAccelerators.Add(key);
+        var back = new KeyboardAccelerator { Key = VirtualKey.Left, Modifiers = VirtualKeyModifiers.Menu };
+        back.Invoked += (_, e) => { Previous(); e.Handled = true; };
+        RootGrid.KeyboardAccelerators.Add(back);
+        var refresh = new DispatcherTimer { Interval = TimeSpan.FromSeconds(2) };
+        refresh.Tick += (_, _) =>
+        {
+            if (operation != null || (page != HomeItem && page != MachinesItem)) return;
+            try
+            {
+                if (machineState != Fingerprint(S.Machines.List()))
+                {
+                    Notice.Text = "";
+                    Draw();
+                }
+            }
+            catch (IOException e) { Notice.Text = e.Message; }
+        };
+        Closed += (_, _) => { refresh.Stop(); operation?.Cancel(); };
+        RootGrid.Loaded += (_, _) => Run(async () =>
+        {
+            await Task.Run(S.Load);
+            refresh.Start();
+            Draw();
+            if (pin != null)
+            {
+                var entry = S.Db.Get<AppEntry>("pin", pin) ?? throw new IOException("Shortcut no longer pinned. Pin an installed app again.");
+                if (await Confirm("Open with HazeRun", entry.Name + " on " + vm.Target(entry), "Open")) await vm.Open(entry, Token);
+            }
+            try { vm.Installed = await S.Apps.Inventory("Windows", Token); if (page == HomeItem || page == AppsItem) Draw(); }
+            catch (Exception ex) { Notice.Text = "Start inventory unavailable. " + ex.Message; }
+        });
+    }
+    async void Run(Func<Task>? action)
+    {
+        if (operation != null || action == null) return;
+        operation = new();
+        Notice.Text = "";
+        Progress.IsIndeterminate = true;
+        var current = operation;
+        async Task ShowBusy()
+        {
+            await Task.Delay(300);
+            if (operation == current) Progress.Visibility = Cancel.Visibility = Visibility.Visible;
+        }
+        _ = ShowBusy();
+        try { await action(); }
+        catch (OperationCanceledException) { Notice.Text = "Operation interrupted. Check the target or resume in Downloads."; }
+        catch (Exception ex)
+        {
+            Notice.Text = ex.Message;
+            ToolTipService.SetToolTip(Notice, ex.Message);
+            S.Db.Save("settings", "diagnostic", DateTime.UtcNow.ToString("u") + " · " + page.Content + " · " + ex.GetType().Name);
+        }
+        finally
+        {
+            operation.Dispose(); operation = null;
+            Progress.Visibility = Cancel.Visibility = Visibility.Collapsed;
+            Cancel.Content = "Cancel";
+            if (page == DownloadsItem) Draw();
+        }
+    }
+    void Previous()
+    {
+        if (!history.TryPop(out var prev)) return;
+        Go(prev.page, prev.query, prev.family, false);
+    }
+    void Go(NavigationViewItem target, string query = "", string family = "", bool push = true)
+    {
+        if (push && (page != target || vm.Family != family || vm.Query != query)) history.Push((page, vm.Query, vm.Family));
+        page = target;
+        navigating = true;
+        NavView.SelectedItem = target;
+        NavView.IsPaneOpen = false;
+        vm.Query = Search.Text = query;
+        vm.Family = family;
+        navigating = false;
+        Notice.Text = "";
+        Draw();
+    }
+    void CTA(string title, Func<Task> command)
+    {
+        main = command; Primary.Content = title; Primary.Visibility = Visibility.Visible;
+    }
+    Button ButtonFor(string title, Func<Task> command)
+    {
+        var button = new Button { Content = title };
+        button.Click += (_, _) => Run(command);
+        return button;
+    }
+    void ActionButton(string title, Func<Task> command) => Actions.Children.Add(ButtonFor(title, command));
+    void Row(string icon, string title, string detail, string action, Func<Task> cmd) => rows.Add(new(icon, title, detail, action, cmd));
+    void Draw()
+    {
+        Workspace.Visibility = Vis(page != AboutItem);
+        if (page == AboutItem) return;
+        Back.Visibility = Vis(history.Count > 0);
+        Search.Visibility = Vis(page == HomeItem || page == OsItem || page == AppsItem || page == MachinesItem);
+        Search.PlaceholderText = page == HomeItem ? "Search apps, machines and operating systems   (Ctrl+K)" : page == AppsItem && vm.Discover ? "Search this source and press Enter" : "Filter by name, version or architecture";
+        Heading.Text = page.Content.ToString();
+        Primary.Visibility = Visibility.Collapsed;
+        Actions.Children.Clear(); rows.Clear(); Section.Text = "";
+        if (page == HomeItem || page == MachinesItem)
+        {
+            CTA("Create machine", () => Now(() => Go(OsItem)));
+            if (page == HomeItem)
+            {
+                ActionButton("Browse operating systems", () => Now(() => Go(OsItem)));
+                ActionButton("Use my own image", () => Create(null));
+                ActionButton("Find apps", () => Now(() => Go(AppsItem)));
+            }
+            else ActionButton("Refresh", () => Now(Draw));
+            var machines = S.Machines.List();
+            machineState = Fingerprint(machines);
+            Section.Text = machines.Any(x => x.Active) ? $"{machines.Count(x => x.Active)} active QEMU sessions" : "Your library";
+            foreach (var m in machines.Where(m => vm.Matches(m.Name)).OrderByDescending(m => m.Active))
+                Row("\uE7F4", m.Name, $"{m.State} · {m.Resources.Ram} MB · {m.Resources.Cores} CPUs · {(m.Tcg ? "TCG · slower" : "WHPX")}  {m.Error}",
+                    m.Active ? "Manage" : "Start", () => MachineActions(m));
+            foreach (var h in S.Db.All<HyperMachine>("hyper").Where(h => vm.Matches(h.Name)))
+                Row("\uE7F4", h.Name, "Windows 11 · Hyper-V generation 2", "Manage", () => HyperActions(h));
+            if (page == HomeItem)
+            {
+                foreach (var pin in S.Db.All<AppEntry>("pin").Where(a => vm.Matches(a.Name)))
+                    Row("\uE718", pin.Name, "Pinned · " + vm.Target(pin), "Open", () => AppActions(pin));
+                if (vm.Query != "")
+                {
+                    foreach (var a in vm.Installed.Where(a => vm.Matches(a.Name))) AppRow(a);
+                    foreach (var r in vm.Releases) ReleaseRow(r);
+                }
+            }
+            if (rows.Count == 0 && vm.Query == "" && page == HomeItem)
+            {
+                Section.Text = "Get started";
+                foreach (var release in new[]{S.Catalog.Items.FirstOrDefault(r=>r.Edition=="alpine-virt"&&r.Image!=null),
+                    S.Catalog.Items.FirstOrDefault(r=>r.Source=="Ubuntu"&&r.Edition=="desktop"&&r.Image!=null)})
+                    if (release != null) ReleaseRow(release);
+                Row("\uE8EA", "Android Emulator", "Choose a virtual device or import an APK", "Devices", AndroidDevices);
+                Row("\uE8AF", "Remote Mac", "Use macOS or Xcode Simulator on a Mac you control", "Connect", () => Now(() => Go(RemoteItem)));
+            }
+            if (rows.Count == 0) Section.Text = vm.Query == "" ? "No machines yet. Choose an operating system or bring your own ISO." : "No matches. Try another name or version.";
+        }
+        if (page == OsItem)
+        {
+            CTA("Use my own image", () => Create(null));
+            ActionButton("All families", () => Now(() => Go(OsItem)));
+            if (vm.Family == "Android") ActionButton("Android devices", AndroidDevices);
+            if (vm.Family == "" && vm.Query == "")
+            {
+                Section.Text = $"{S.Catalog.Items.Count:N0} catalog entries · Availability depends on your PC";
+                foreach (var f in new[] { "Linux", "Windows", "Android", "macOS", "iOS", "Other" })
+                    Row(f == "Android" ? "\uE8EA" : "\uE774", f, $"{S.Catalog.Items.Count(x => x.Family == f)} entries · " + (f switch
+                    {
+                        "macOS" or "iOS" => "Requires a Mac",
+                        "Android" => "Android Emulator",
+                        "Windows" => "Licensed media required",
+                        _ => "Browse versions and architectures"
+                    }),
+                        "Browse", () => Now(() => Go(OsItem, "", f)));
+            }
+            else
+            {
+                foreach (var r in vm.Releases) ReleaseRow(r);
+                Section.Text = $"{(vm.Family == "" ? "All families" : vm.Family)} · {rows.Count} entries";
+            }
+        }
+        if (page == DownloadsItem) Downloads();
+        if (page == AppsItem) ApplicationsPage();
+        if (page == SettingsItem) SettingsPage();
+        if (page == RemoteItem) RemotePage();
+        Results.ItemsSource = rows.ToArray();
+    }
+    void ReleaseRow(Release r) => Row("\uE774", r.Name, Summary(r), r.Route switch
+    {
+        "Mac" => "Connect Mac",
+        "SDK" => "View options",
+        "Details" => "Details",
+        "Hyper-V" => "Check Hyper-V",
+        _ => r.Image == null ? "Provide media" : "View image"
+    }, () => Create(r));
+
+    static TextBlock Label(string text) => new() { Text = text, TextWrapping = TextWrapping.Wrap, IsTextSelectionEnabled = true };
+    static StackPanel Stack(params UIElement[] children)
+    {
+        var p = new StackPanel { Spacing = 12 };
+        foreach (var c in children) p.Children.Add(c);
+        return p;
+    }
+    ContentDialog Dialog(string title, UIElement content, string ok = "", string cancel = "Close") => new()
+    {
+        XamlRoot = RootGrid.XamlRoot,
+        Title = title,
+        Content = new ScrollViewer { Content = content, MaxHeight = Math.Max(115, RootGrid.ActualHeight - 210) },
+        PrimaryButtonText = ok,
+        CloseButtonText = cancel
+    };
+    async Task<bool> Confirm(string title, string detail, string ok) => await Dialog(title, Label(detail), ok, "Cancel").ShowAsync() == ContentDialogResult.Primary;
+    async Task Tell(string title, string detail) => await Dialog(title, Label(detail)).ShowAsync();
+    async Task Menu(string title, string info, params (string title, Func<Task> run)[] commands)
+    {
+        var panel = Stack(Label(info)); var modal = Dialog(title, panel);
+        Func<Task>? next = null;
+        foreach (var c in commands)
+        {
+            var b = new Button { Content = c.title, HorizontalAlignment = HorizontalAlignment.Stretch, HorizontalContentAlignment = HorizontalAlignment.Left };
+            b.Click += (_, _) => { next = c.run; modal.Hide(); };
+            panel.Children.Add(b);
+        }
+        await modal.ShowAsync();
+        if (next != null) await next();
+    }
+    async Task<string?> Pick(string? ext = null)
+    {
+        if (ext == null)
+        {
+            var picker = new FolderPicker(); picker.FileTypeFilter.Add("*");
+            InitializeWithWindow.Initialize(picker, WindowNative.GetWindowHandle(this));
+            return (await picker.PickSingleFolderAsync())?.Path;
+        }
+        var file = new FileOpenPicker(); file.FileTypeFilter.Add(ext);
+        InitializeWithWindow.Initialize(file, WindowNative.GetWindowHandle(this));
+        return (await file.PickSingleFileAsync())?.Path;
+    }
+    static NumberBox Number(string label, int value, int min, int max) => new() { Header = label, Value = value, Minimum = min, Maximum = max, SpinButtonPlacementMode = NumberBoxSpinButtonPlacementMode.Compact };
+    static ComboBox Choice(string label, string[] choices, string? selected = null)
+    {
+        var box = new ComboBox { Header = label, ItemsSource = choices, HorizontalAlignment = HorizontalAlignment.Stretch };
+        box.SelectedIndex = Math.Max(0, Array.IndexOf(choices, selected));
+        return box;
+    }
+}

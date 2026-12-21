@@ -1,0 +1,32 @@
+name: HazeRun checks
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  portable:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+      - run: dotnet run --project tests/HazeRun.Checks -c Release
+      - run: python3 -B tests/guest.py
+  windows:
+    runs-on: windows-latest
+    strategy:
+      matrix:
+        arch: [x64, ARM64]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+      - uses: microsoft/setup-msbuild@v2
+      - run: dotnet run --project tests/HazeRun.Checks -c Release
+      - run: msbuild HazeRun.sln /restore /p:Platform=${{ matrix.arch }} /p:Configuration=Release /p:GenerateAppxPackageOnBuild=true /p:AppxBundle=Never /p:AppxPackageSigningEnabled=false /p:UapAppxPackageBuildMode=SideloadOnly
+      - uses: actions/upload-artifact@v4
+        with:
+          name: HazeRun-${{ matrix.arch }}
+          path: src/HazeRun/AppPackages/**/*.msix
+          if-no-files-found: error

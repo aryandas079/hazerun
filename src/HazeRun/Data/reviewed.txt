@@ -1,0 +1,48 @@
+# id|family|name|reference|version|edition
+generic|Linux|Generic Linux|https://www.kernel.org/
+custom|Other|Custom x86 ISO|https://www.qemu.org/
+lineage|Android|LineageOS|https://wiki.lineageos.org/devices/
+graphene|Android|GrapheneOS|https://grapheneos.org/releases
+ios|iOS|iOS Simulator|https://developer.apple.com/xcode/
+mac|macOS|macOS|https://support.apple.com/en-us/100100
+Linux Mint|Linux|Linux Mint|https://linuxmint.com/download.php
+Arch Linux|Linux|Arch Linux|https://archlinux.org/download/
+Manjaro|Linux|Manjaro|https://manjaro.org/
+openSUSE|Linux|openSUSE|https://get.opensuse.org/
+Pop!_OS|Linux|Pop!_OS|https://system76.com/pop/
+elementary OS|Linux|elementary OS|https://elementary.io/
+Zorin OS|Linux|Zorin OS|https://zorin.com/os/download/
+Gentoo|Linux|Gentoo|https://www.gentoo.org/downloads/
+NixOS|Linux|NixOS|https://nixos.org/download/
+EndeavourOS|Linux|EndeavourOS|https://endeavouros.com/
+MX Linux|Linux|MX Linux|https://mxlinux.org/download-links/
+Rocky Linux|Linux|Rocky Linux|https://rockylinux.org/download
+AlmaLinux|Linux|AlmaLinux|https://almalinux.org/
+CentOS Stream|Linux|CentOS Stream|https://www.centos.org/download/
+Debian|Linux|Debian|https://www.debian.org/distrib/
+Fedora|Linux|Fedora|https://fedoraproject.org/
+Parrot OS|Linux|Parrot OS|https://parrotsec.org/download/
+Kali Linux|Linux|Kali Linux|https://www.kali.org/get-kali/
+Ubuntu|Linux|Ubuntu|https://ubuntu.com/download/desktop
+Kubuntu|Linux|Kubuntu|https://ubuntu.com/desktop/flavours
+Lubuntu|Linux|Lubuntu|https://ubuntu.com/desktop/flavours
+Xubuntu|Linux|Xubuntu|https://ubuntu.com/desktop/flavours
+Ubuntu MATE|Linux|Ubuntu MATE|https://ubuntu.com/desktop/flavours
+Ubuntu Budgie|Linux|Ubuntu Budgie|https://ubuntu.com/desktop/flavours
+Ubuntu Studio|Linux|Ubuntu Studio|https://ubuntu.com/desktop/flavours
+Ubuntu Kylin|Linux|Ubuntu Kylin|https://ubuntu.com/desktop/flavours
+Ubuntu Cinnamon|Linux|Ubuntu Cinnamon|https://ubuntu.com/desktop/flavours
+Ubuntu Unity|Linux|Ubuntu Unity|https://ubuntu.com/desktop/flavours
+Edubuntu|Linux|Edubuntu|https://ubuntu.com/desktop/flavours
+win10Home|Windows|Windows 10|https://www.microsoft.com/software-download/windows10|10|Home
+win10Pro|Windows|Windows 10|https://www.microsoft.com/software-download/windows10|10|Pro
+win10Enterprise|Windows|Windows 10|https://www.microsoft.com/software-download/windows10|10|Enterprise
+win10Education|Windows|Windows 10|https://www.microsoft.com/software-download/windows10|10|Education
+win11Home|Windows|Windows 11|https://www.microsoft.com/software-download/windows11|11|Home
+win11Pro|Windows|Windows 11|https://www.microsoft.com/software-download/windows11|11|Pro
+win11Enterprise|Windows|Windows 11|https://www.microsoft.com/software-download/windows11|11|Enterprise
+win11Education|Windows|Windows 11|https://www.microsoft.com/software-download/windows11|11|Education
+server2016|Windows|Windows Server 2016|https://learn.microsoft.com/en-us/windows-server/get-started/windows-server-release-info|2016|Standard / Datacenter
+server2019|Windows|Windows Server 2019|https://learn.microsoft.com/en-us/windows-server/get-started/windows-server-release-info|2019|Standard / Datacenter
+server2022|Windows|Windows Server 2022|https://learn.microsoft.com/en-us/windows-server/get-started/windows-server-release-info|2022|Standard / Datacenter
+server2025|Windows|Windows Server 2025|https://learn.microsoft.com/en-us/windows-server/get-started/windows-server-release-info|2025|Standard / Datacenter

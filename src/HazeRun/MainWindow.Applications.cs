@@ -1,0 +1,194 @@
+using HazeRun.Core;
+using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Input;
+using System.Diagnostics;
+using System.IO;
+using Windows.Storage.Pickers;
+using Windows.System;
+using WinRT.Interop;
+using static HazeRun.LibraryViewModel;
+
+namespace HazeRun;
+
+public sealed partial class MainWindow
+{
+    void ApplicationsPage()
+    {
+        ActionButton("Discover", () => Now(() => { vm.Discover = true; vm.Source = "WinGet"; vm.Launchable = false; vm.Platform = "All"; vm.Found.Clear(); Draw(); }));
+        ActionButton("Installed", async () => { vm.Discover = false; vm.Source = "Windows"; vm.Platform = "All"; vm.Installed.Clear(); Draw(); await FindApps(); });
+        ActionButton(vm.Discover ? "Source" : "Target", SelectTarget);
+        ActionButton("Filters", async () =>
+        {
+            var platform = Choice("Platform", ["All", "Windows", "Linux", "Android", "macOS", "iOS", "Guest"], vm.Platform);
+            var supported = new CheckBox { Content = "Launchable only", IsChecked = vm.Launchable };
+            if (await Dialog("Show apps", Stack(platform, supported), "Apply").ShowAsync() == ContentDialogResult.Primary)
+            { vm.Platform = (string)platform.SelectedItem; vm.Launchable = supported.IsChecked == true; Draw(); }
+        });
+        ActionButton("Android devices", AndroidDevices);
+        CTA(vm.Discover ? "Search" : "Refresh", FindApps);
+        foreach (var app in vm.Apps) AppRow(app);
+        Section.Text = (vm.Discover ? "Discover · " : "Installed · ") + vm.Source + (rows.Count == 0 ? (vm.Discover ? " · Choose a source and search online." : " · Choose a target or refresh installed apps.") : $" · {rows.Count} results");
+        if (vm.Pending is { } pending)
+        {
+            Section.Text += "\nSelected for setup · " + pending.Name;
+            ActionButton("Resume setup", () => AppActions(pending));
+            ActionButton("Dismiss", () => Now(() => { vm.Pending = null; Draw(); }));
+        }
+    }
+    void AppRow(AppEntry a) => Row("\uE71D", a.Name, a.Source == "Start" ? "Windows · This PC" : $"{a.Source} · {vm.Target(a)} · {a.Id}",
+        a.Source is "WinGet" or "Flathub" ? "Details" : a.Link != null ? "Listing" : "Open", () => AppActions(a));
+    async Task SelectTarget()
+    {
+        var options = new List<(string, Func<Task>)>();
+        void Option(string text, string source) => options.Add((text, async () =>
+        {
+            vm.Source = source; vm.Platform = "All"; vm.Found.Clear(); vm.Installed.Clear(); Draw();
+            if (!vm.Discover || vm.Query.Length >= 2) await FindApps();
+        }
+        ));
+        if (vm.Discover)
+            foreach (var s in new[] { "WinGet", "Flathub", "F-Droid", "macOS", "iOS" }) Option(s, s);
+        else
+        {
+            Option("This PC · Windows", "Windows");
+            if (File.Exists(S.Android.Emulator)) foreach (var a in await S.Android.Devices(Token)) Option("Android · " + a, "AVD:" + a);
+            if (File.Exists(Tools.SystemExe("wsl.exe")))
+            {
+                try { foreach (var d in await Applications.Distros(Token)) Option("WSLg · " + d, "WSL:" + d); }
+                catch (IOException) { options.Add(("Set up WSLg", () => Now(() => Shell.Browser("https://learn.microsoft.com/en-us/windows/wsl/tutorials/gui-apps")))); }
+            }
+            foreach (var m in S.Machines.List())
+                if (S.Db.Get<Pairing>("pair", m.Id) != null) Option("Paired · " + m.Name, "VM:" + m.Id);
+                else options.Add(("Open machine · " + m.Name, () => Menu(m.Name, "No helper is paired. Install and open apps manually, or enable pairing when stopped.", ("Open machine", () => MachineActions(m)))));
+            foreach (var mac in S.Db.All<RemoteMac>("mac"))
+            {
+                Option("Mac · " + mac.Host, "Mac:" + mac.Id);
+                Option("Simulator · " + mac.Host, "Simulator:" + mac.Id);
+            }
+            options.Add(("Create machine", () => Now(() => Go(OsItem))));
+            options.Add(("Connect Mac", () => Now(() => Go(RemoteItem))));
+        }
+        await Menu(vm.Discover ? "Discover apps" : "Choose target", "Selecting a guest may start it to read installed apps.", options.ToArray());
+    }
+    async Task FindApps()
+    {
+        var source = vm.Source;
+        Notice.Text = vm.Discover ? "Searching " + source + "…" : "Reading apps on " + source + "…";
+        if (vm.Discover) vm.Found = await S.Apps.Search(source, vm.Query, Token);
+        else if (source.StartsWith("Mac:") || source.StartsWith("Simulator:"))
+        {
+            var mac = S.Db.Get<RemoteMac>("mac", source.Split(':')[1]) ?? throw new IOException("Mac removed. Select another target.");
+            vm.Installed = await mac.Apps(source.StartsWith("Simulator:"), Token);
+        }
+        else vm.Installed = await S.Apps.Inventory(source, Token);
+        Notice.Text = ""; Draw();
+    }
+    async Task AppActions(AppEntry app)
+    {
+        var options = new List<(string, Func<Task>)>();
+        if (app.Link != null) options.Add(("Open official listing", () => Now(() => Shell.Browser(app.Link))));
+        if (app.Source is "Flathub" or "WinGet")
+        {
+            options.Add(("Review installation", async () =>
+            {
+                if (app.Source == "Flathub")
+                {
+                    string[] distros;
+                    try { distros = await Applications.Distros(Token); }
+                    catch (IOException) { distros = []; }
+                    if (distros.Length == 0) { vm.Pending = app; Draw(); await Menu("WSLg required", "Set up a WSL 2 distribution with WSLg, Flatpak and the user Flathub remote first.", ("WSLg setup", () => Now(() => Shell.Browser("https://learn.microsoft.com/en-us/windows/wsl/tutorials/gui-apps")))); return; }
+                    var box = Choice("WSL 2 target", distros);
+                    if (await Dialog("Choose Linux destination", box, "Continue").ShowAsync() != ContentDialogResult.Primary) return;
+                    app = app with { Target = "WSL:" + box.SelectedItem };
+                }
+                await Install(app);
+            }
+            ));
+        }
+        else if (app.Source == "F-Droid") options.Add(("Choose emulator or APK", async () => { vm.Pending = app; Draw(); await AndroidDevices(); }));
+        else if (app.Link != null) options.Add(("Connect Mac", () => Now(() => { vm.Pending = app; Go(RemoteItem); })));
+        else
+        {
+            options.Add(("Open on " + vm.Target(app), async () =>
+            {
+                if (app.Source == "Android" && (!File.Exists(S.Android.Emulator) || !(await S.Android.Devices(Token)).Contains(app.Target)))
+                {
+                    vm.Pending = app;
+                    await AndroidDevices();
+                    return;
+                }
+                if (app.Source == "Guest" && S.Db.Get<Machine>("vm", app.Target[3..]) == null)
+                {
+                    vm.Pending = app;
+                    await Tell("Machine missing", "Restore the original library entry or choose a new target and pin the app again."); return;
+                }
+                await vm.Open(app, Token);
+            }
+            ));
+            bool pinned = S.Db.All<AppEntry>("pin").Any(x => x.Key == app.Key);
+            options.Add((pinned ? "Unpin" : "Pin to Home", () => Now(() => { var key = S.Pin(app); if (pinned) S.Db.Remove("pin", key); Draw(); })));
+            options.Add(("Pin and create desktop shortcut", async () =>
+            {
+                var clean = string.Concat(app.Name.Where(c => !Path.GetInvalidFileNameChars().Contains(c)).Take(55));
+                string path = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory), $"Open with HazeRun - {clean} - {S.Pin(app)[..8]}.url");
+                using var file = new StreamWriter(new FileStream(path, FileMode.CreateNew, FileAccess.Write));
+                await file.WriteLineAsync("[InternetShortcut]\r\nURL=hazerun://open/" + S.Pin(app));
+                Notice.Text = "Created " + path;
+            }
+            ));
+        }
+        await Menu(app.Name, $"{app.Source} · {app.Id}\nDestination · {vm.Target(app)}\n{app.Publisher}", options.ToArray());
+    }
+    async Task Install(AppEntry app)
+    {
+        var info = await S.Apps.Describe(app, Token);
+        if (await Confirm("Review installation", $"Package · {app.Id}\nSource · {app.Source}\nDestination · {vm.Target(app)}\nThis will install the app and any required dependencies.\n{info}", "Install"))
+        {
+            await S.Apps.Install(app, Token);
+            vm.Discover = false; vm.Source = app.Source == "Local APK" ? "AVD:" + app.Target : app.Target; vm.Pending = null; vm.Platform = "All";
+            Go(AppsItem); await FindApps();
+        }
+    }
+    async Task AndroidDevices()
+    {
+        var sdk = S.Android;
+        var actions = new List<(string, Func<Task>)>();
+        if (File.Exists(sdk.Emulator))
+        {
+            foreach (var name in await sdk.Devices(Token))
+                actions.Add((name, () => Menu(name, "Only this Android emulator will be targeted.",
+                    ("Start and list apps", async () => { vm.Discover = false; vm.Source = "AVD:" + name; vm.Platform = "All"; Go(AppsItem); await FindApps(); }
+                ),
+                    ("Install APK", async () => { if (await Pick(".apk") is { } path) await Install(await sdk.Inspect(path, name, Token)); }
+                ),
+                    ("Stop emulator", async () => { if ((await sdk.Running(Token)).TryGetValue(name, out var serial) && await Confirm("Stop emulator?", name, "Stop")) await sdk.On(name, serial, ["emu", "kill"], Token); }
+                ))));
+            actions.Add(("Create virtual device", async () =>
+            {
+                var images = sdk.Images().ToArray();
+                if (images.Length == 0) throw new IOException("Install an Android SDK system image first.");
+                var image = Choice("Installed SDK image", images);
+                var name = new TextBox { Header = "AVD name", Text = "HazeRun_" + DateTime.Now.ToString("HHmmss") };
+                if (await Dialog("New Android device", Stack(image, name), "Create").ShowAsync() == ContentDialogResult.Primary)
+                    await sdk.Create(name.Text, (string)image.SelectedItem, Token);
+            }
+            ));
+            actions.Add(("Available system images", async () =>
+            {
+                var images = await sdk.Available(Token);
+                if (images.Length == 0) throw new IOException("No images reported. Check Android SDK Manager.");
+                var selected = Choice("API · variant · ABI", images);
+                if (await Dialog("Install SDK system image", Stack(selected, Label("Adds the selected system image to " + S.Config.Sdk + ". Review and accept any required licenses in Android Studio first.")), "Install").ShowAsync() == ContentDialogResult.Primary)
+                {
+                    await sdk.Manager(false, [(string)selected.SelectedItem], Token);
+                    if (!sdk.Images().Contains((string)selected.SelectedItem)) throw new IOException("Image unavailable. Review licenses and free space in SDK Manager.");
+                }
+            }
+            ));
+        }
+        actions.Add(("Set SDK folder", () => Now(() => Go(SettingsItem))));
+        actions.Add(("Android Studio setup", () => Now(() => Shell.Browser("https://developer.android.com/studio/run/managing-avds"))));
+        await Menu("Android devices", "Use Android Studio → SDK Manager to install Emulator, Platform Tools, Build Tools, Command-line Tools and a compatible image. Review licenses there. Play services require a suitable Google image.", actions.ToArray());
+    }
+}

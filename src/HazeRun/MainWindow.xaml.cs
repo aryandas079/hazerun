@@ -9,7 +9,7 @@ namespace HazeRun;
 
 public sealed partial class MainWindow : Window
 {
-    public MainWindow()
+    public MainWindow(HazeRun.Core.Session session, string? pin)
     {
         InitializeComponent();
 
@@ -20,6 +20,7 @@ public sealed partial class MainWindow : Window
         ConfigureWindow();
         UpdateTitleBarCaptionColors(RootGrid.ActualTheme);
         RootGrid.ActualThemeChanged += (_, _) => UpdateTitleBarCaptionColors(RootGrid.ActualTheme);
+        InitializeLibrary(session, pin);
     }
 
     private void ConfigureWindow()
@@ -32,7 +33,8 @@ public sealed partial class MainWindow : Window
         {
             appWindow.Title = "HazeRun";
             appWindow.SetIcon(System.IO.Path.Combine(AppContext.BaseDirectory, "Assets", "AppIcon.ico"));
-            appWindow.Resize(new SizeInt32(1140, 720));
+            appWindow.Resize(Environment.GetCommandLineArgs().Contains("--compact")
+                ? new SizeInt32(640, 480) : new SizeInt32(1140, 720));
 
             if (appWindow.Presenter is OverlappedPresenter presenter)
             {
