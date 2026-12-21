@@ -318,38 +318,39 @@ public sealed partial class SettingsView : UserControl
     private void BuildOsRows()
     {
         if (_host == null) return;
-        var cfg = _host.CurrentSession.Config;
-        bool androidReady = File.Exists(_host.CurrentSession.Android.Emulator);
-
         OsRows.Children.Clear();
 
-        AddOsRow(OsRows, "Linux", "Linux", "Installer images, custom ISOs, and WSLg desktop apps.",
-            ActionStack(
-                SubtleButton("WSLg guide", () => _ = _host.OpenExternal("https://learn.microsoft.com/en-us/windows/wsl/tutorials/gui-apps")),
-                PrimaryOrSecondary("Browse", () => _ = _host.BrowseOsFamily("Linux"))),
-            "linux ubuntu alpine debian fedora wsl wslg iso");
+        AddOsRow(OsRows, "Linux", "Linux", "Sets up QEMU / WSL 2 environment for Linux distros and desktop apps.",
+            SetupButton("Linux"),
+            "linux ubuntu alpine debian fedora wsl wslg iso setup");
 
-        AddOsRow(OsRows, "Windows", "Windows", "Licensed media, Hyper-V access, and Windows 11 requirements.",
-            ActionStack(
-                SubtleButton("Check Hyper-V", () => _ = _host.CheckHyperV()),
-                PrimaryOrSecondary("Browse", () => _ = _host.BrowseOsFamily("Windows"))),
-            "windows 11 10 server hyper-v tpm secure boot");
+        AddOsRow(OsRows, "Windows", "Windows", "Sets up QEMU / Hyper-V environment for Windows 11, 10, 8, 7, XP, and Server.",
+            SetupButton("Windows"),
+            "windows 11 10 server hyper-v tpm secure boot setup");
 
-        AddOsRow(OsRows, "Android", "Android", androidReady ? $"SDK detected · {cfg.Sdk}" : $"Select your Android SDK folder · {cfg.Sdk}",
-            ActionStack(
-                SubtleButton("SDK folder", () => _ = _host.ChooseAndroidSdk()),
-                PrimaryOrSecondary("Devices", () => _ = _host.ManageAndroidDevices())),
-            "android emulator avd apk sdk");
+        AddOsRow(OsRows, "Android", "Android", "Sets up the Android Emulator environment and storage for virtual devices and APKs.",
+            SetupButton("Android"),
+            "android emulator avd apk sdk setup");
 
-        AddOsRow(OsRows, "macOS", "macOS and iOS", "Remote Macs over SSH + Screen Sharing and Xcode Simulator.",
-            ActionStack(
-                SubtleButton("Guides", () => _ = _host.OpenExternal("https://developer.apple.com/xcode/system-requirements")),
-                PrimaryOrSecondary("Devices", () => _ = _host.OpenRemoteDevices())),
-            "macos ios mac xcode simulator remote ssh");
+        AddOsRow(OsRows, "macOS", "macOS and iOS", "Sets up SSH + TigerVNC remote environment for macOS and iOS Simulator.",
+            SetupButton("macOS and iOS"),
+            "macos ios mac xcode simulator remote ssh setup");
 
-        AddOsRow(OsRows, "Other", "Other systems", "Boot your own compatible x86 or x64 ISO image.",
-            PrimaryOrSecondary("Choose ISO", () => _ = _host.ChooseCustomIso()),
-            "other custom iso x86 x64 bsd");
+        AddOsRow(OsRows, "Other", "Other systems", "Sets up QEMU environment for BSD, Haiku, Solaris, DOS, and custom ISOs.",
+            SetupButton("Other systems"),
+            "other custom iso x86 x64 bsd solaris haiku dos setup");
+    }
+
+    private Button SetupButton(string osGroup)
+    {
+        var btn = new Button
+        {
+            Content = "Setup",
+            MinWidth = 96,
+            CornerRadius = new CornerRadius(8)
+        };
+        btn.Click += (_, _) => { if (_host != null) _ = _host.StartOsEnvironmentSetup(osGroup); };
+        return btn;
     }
 
     private void BuildConnectionRows()
