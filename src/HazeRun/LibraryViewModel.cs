@@ -5,6 +5,9 @@ namespace HazeRun;
 public sealed record LibraryRow(string Icon, string Title, string Detail, string Action, Func<Task> Invoke, string? Platform = null)
 {
     static readonly Dictionary<string, Microsoft.UI.Xaml.Media.Imaging.SvgImageSource> Logos = new();
+    public Action? Immediate { get; set; }
+    public Release? Install { get; set; }
+    public Func<Task>? Play { get; set; }
     public Func<Task> Command { get; set; } = Invoke;
     public Microsoft.UI.Xaml.Media.Imaging.SvgImageSource? Logo
     {
@@ -32,7 +35,7 @@ public sealed class LibraryViewModel(Session session)
     public string ChannelFilter { get; set; } = "All";
     public bool LightweightOnly { get; set; }
     public bool OpenSourceOnly { get; set; }
-    public bool OneClickOnly { get; set; }
+    public bool OneClickOnly { get; set; } = true;
     public List<AppEntry> Installed { get; set; } = [];
     public List<AppEntry> Found { get; set; } = [];
     public bool Discover { get; set; }
@@ -60,8 +63,9 @@ public sealed class LibraryViewModel(Session session)
         .Where(r => ChannelFilter == "All" || string.Equals(r.Channel, ChannelFilter, StringComparison.OrdinalIgnoreCase))
         .Where(r => !LightweightOnly || r.Lightweight)
         .Where(r => !OpenSourceOnly || r.IsOpenSource)
-        .Where(r => !OneClickOnly || r.IsOneClick)
-        .OrderByDescending(r => r.IsOneClick)
+        .Where(r => !OneClickOnly || Capabilities.Resolve(r).Action == "Download & Install")
+        .OrderByDescending(r => Capabilities.Resolve(r).Action == "Download & Install")
+        .ThenByDescending(r => r.IsOneClick)
         .ThenByDescending(r => r.State == "manual")
         .ThenBy(r => r.Legacy)
         .ThenBy(r => r.Name, StringComparer.OrdinalIgnoreCase)
@@ -84,6 +88,7 @@ public sealed class LibraryViewModel(Session session)
 
     public static string Summary(Release os) => string.Join(" · ", new[]
     {
+        os.SubFamily == "Alternative" ? "Alternative OS" : null,
         os.Version,
         os.Image != null ? Size(os.Image.Bytes) : os.Format,
         os.LicenseLabel,

@@ -5,25 +5,62 @@ using System.Text.RegularExpressions;
 
 namespace HazeRun.Core;
 
-public record Media(string Url, long Bytes, string Sha256, string Evidence);
+public record Media(string Url, long Bytes, string Sha256, string Evidence, string? Sha512 = null, string? PieceListSha256 = null)
+{
+    [System.Text.Json.Serialization.JsonIgnore]
+    public string Digest => PieceListSha256 ?? Sha512 ?? Sha256;
+    [System.Text.Json.Serialization.JsonIgnore]
+    public string DigestType => PieceListSha256 != null ? "Piece list SHA-256" : Sha512 != null ? "SHA-512" : "SHA-256";
+    [System.Text.Json.Serialization.JsonIgnore]
+    public string Extension => Path.GetExtension(Web.Secure(Url).AbsolutePath).ToLowerInvariant();
+    [System.Text.Json.Serialization.JsonIgnore]
+    public bool Archived => Extension != ".iso";
+}
 public record MachineSetup(string ReleaseId, string Name, Limits Resources, bool Live, bool Nat, bool Tcg, string DraftId = "", string? Storage = null);
 public record Transfer(Media Image, string Path, string State, long Received = 0, double Speed = 0, string? Error = null, MachineSetup? Setup = null,
     string? TransferId = null, int Owner = 0, long OwnerStart = 0, DateTime Heartbeat = default)
 {
-    public string Key => TransferId ?? Image.Sha256;
-    public bool Busy => State is "Connecting" or "Downloading" or "Verifying" && Machines.Alive(Owner, OwnerStart);
+    public string Key => TransferId ?? Image.Digest;
+    public bool Busy => State is "Connecting" or "Reconnecting" or "Downloading" or "Verifying" && Machines.Alive(Owner, OwnerStart);
 }
 
 public static class Web
 {
     public static readonly HttpClient Client = new(new HttpClientHandler { AllowAutoRedirect = false, UseCookies = false })
     { Timeout = TimeSpan.FromMinutes(2) };
+    static Web() => Client.DefaultRequestHeaders.UserAgent.ParseAdd("HazeRun/1.0 (Windows; OS image manager)");
     public static Uri Secure(string value)
     {
         if (!Uri.TryCreate(value, UriKind.Absolute, out var uri) || uri.Scheme != "https" || uri.Port != 443 ||
             uri.UserInfo != "" || uri.HostNameType != UriHostNameType.Dns || uri.IsLoopback)
             throw new InvalidDataException("Expected an official HTTPS address.");
         return uri;
+    }
+    // Follow publisher-selected HTTPS mirrors only for media protected by a
+    // separately published digest. Never redirect the checksum request itself.
+    public static async Task<HttpResponseMessage> MediaResponse(HttpClient client, HttpMethod method, string url, RangeHeaderValue? range, CancellationToken ct)
+    {
+        var uri = Secure(url);
+        for (int hop = 0; hop <= 6; hop++)
+        {
+            using var request = new HttpRequestMessage(method, uri);
+            request.Headers.Range = range;
+            var response = await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
+            if (response.RequestMessage?.RequestUri is { } final && final != uri)
+            {
+                response.Dispose();
+                throw new InvalidDataException("Unexpected redirect.");
+            }
+            if ((int)response.StatusCode is not (301 or 302 or 303 or 307 or 308)) return response;
+            using (response)
+            {
+                var location = response.Headers.Location ?? throw new InvalidDataException("Missing mirror URL.");
+                uri = Secure(new Uri(uri, location).AbsoluteUri);
+                if (!uri.Host.Contains('.') || uri.Host.EndsWith(".local") || uri.Host.EndsWith(".localhost"))
+                    throw new InvalidDataException("Invalid mirror host.");
+            }
+        }
+        throw new HttpRequestException("Too many mirror redirects.");
     }
     public static async Task<string> Text(string url, CancellationToken ct, int max = 16000000)
     {
@@ -45,23 +82,43 @@ public sealed class Transfers(Library db, HttpClient client)
         if (uri.Host is not ("dl-cdn.alpinelinux.org" or "releases.ubuntu.com" or "cdimage.ubuntu.com" or "cdimage.kali.org" or "kali.download" or "deb.parrot.sh"
                 or "cdimage.debian.org" or "laotzu.ftp.acc.umu.se" or "geo.mirror.pkgbuild.com" or "mirrors.edge.kernel.org"
                 or "dl.rockylinux.org" or "repo.almalinux.org" or "download.freebsd.org" or "download.fedoraproject.org"
-                or "mirror.stream.centos.org" or "repo-default.voidlinux.org" or "ftp.openbsd.org" or "distfiles.gentoo.org")
-            || !uri.AbsolutePath.EndsWith(".iso", StringComparison.OrdinalIgnoreCase) || image.Sha256 == null || !Regex.IsMatch(image.Sha256, @"\A[a-fA-F0-9]{64}\z") ||
+                or "mirror.stream.centos.org" or "repo-default.voidlinux.org" or "ftp.openbsd.org" or "distfiles.gentoo.org"
+                or "iso.artixlinux.org" or "download.ghostbsd.org" or "download.opensuse.org" or "cdn.netbsd.org" or "ftp.osuosl.org" or "mirrors.rit.edu"
+                or "www.ibiblio.org" or "builds.kolibrios.org" or "downloads.sourceforge.net" or "static.redox-os.org"
+                or "www.minix3.org" or "build.9front.org")
+            || image.Extension is not (".iso" or ".zip" or ".7z" or ".bz2" or ".gz" or ".zst") || image.Digest == null ||
+            !Regex.IsMatch(image.Digest, image.Sha512 == null ? @"\A[a-fA-F0-9]{64}\z" : @"\A[a-fA-F0-9]{128}\z") ||
+            image.PieceListSha256 != null && (uri.Host != "build.9front.org" || image.Extension != ".gz" || image.Sha512 != null) ||
             image.Bytes is < 1 or > 34359738368) throw new InvalidDataException("Missing official size or checksum. Use manual import.");
     }
     public static string Destination(Media image, string dir)
     {
         Validate(image);
-        return Tools.Child(dir, image.Sha256.ToLowerInvariant() + ".iso");
+        return Tools.Child(dir, image.Digest.ToLowerInvariant() + image.Extension);
     }
     public static async Task Verify(string path, Media image, CancellationToken ct)
     {
         Validate(image);
         await using var stream = File.OpenRead(path);
-        if (stream.Length != image.Bytes || !Convert.ToHexString(await SHA256.HashDataAsync(stream, ct)).Equals(image.Sha256, StringComparison.OrdinalIgnoreCase))
-            throw new InvalidDataException("Image size or SHA-256 mismatch. Blocked. Retry with a fresh download.");
-        Machines.CheckSignature(path);
+        if (stream.Length != image.Bytes) throw new InvalidDataException("Image length mismatch. Retry the download.");
+        var hash = image.PieceListSha256 != null ? await HashPieceList(stream, ct)
+            : image.Sha512 == null ? await SHA256.HashDataAsync(stream, ct) : await SHA512.HashDataAsync(stream, ct);
+        if (!Convert.ToHexString(hash).Equals(image.Digest, StringComparison.OrdinalIgnoreCase))
+            throw new InvalidDataException("Image size or checksum mismatch. Blocked. Retry with a fresh download.");
+        if (!image.Archived) Machines.CheckSignature(path);
     }
+    // 9front publishes 256 KiB piece hashes. The catalogue pins the SHA-256
+    // of that exact ordered list. Media still comes directly over HTTPS.
+    static async Task<byte[]> HashPieceList(Stream input, CancellationToken ct)
+    {
+        using var list = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+        var piece = new byte[262144];
+        int count;
+        while ((count = await input.ReadAtLeastAsync(piece, piece.Length, false, ct)) != 0)
+            list.AppendData(SHA1.HashData(piece.AsSpan(0, count)));
+        return list.GetHashAndReset();
+    }
+
     public static string? EstimateTime(Library db, long bytes)
     {
         var bps = db.Get<double>("settings", "throughput-bps");
@@ -76,14 +133,14 @@ public sealed class Transfers(Library db, HttpClient client)
         var dest = Destination(image, dir);
         Directory.CreateDirectory(dir);
         var part = Tools.Child(dir, Path.GetFileName(dest) + ".partial");
-        using var held = File.Open(Tools.Child(dir, image.Sha256 + ".lock"), FileMode.OpenOrCreate, FileAccess.Write, FileShare.None);
+        using var held = File.Open(Tools.Child(dir, image.Digest + ".lock"), FileMode.OpenOrCreate, FileAccess.Write, FileShare.None);
         var key = Id(image, dir, setup);
-        if (db.Get<Transfer>("download", image.Sha256) is { TransferId: null } legacy && legacy.Path == dest && legacy.Setup?.ReleaseId == setup?.ReleaseId)
+        if (db.Get<Transfer>("download", image.Digest) is { TransferId: null } legacy && legacy.Path == dest && legacy.Setup?.ReleaseId == setup?.ReleaseId)
         {
             db.Transaction(() =>
             {
                 db.Save("download", key, legacy with { TransferId = key, Setup = setup });
-                db.Remove("download", image.Sha256);
+                db.Remove("download", image.Digest);
             });
         }
         using var owner = System.Diagnostics.Process.GetCurrentProcess();
@@ -108,8 +165,21 @@ public sealed class Transfers(Library db, HttpClient client)
                 if (total < image.Bytes)
                 {
                     Update("Connecting");
-                    if (total == 0 || image.Bytes - total <= 16L << 20 || !await ResumeRanges(f))
-                        await Receive(f);
+                    for (int attempt = 0; ; attempt++)
+                    {
+                        try
+                        {
+                            if (total == 0 || image.Bytes - total <= 16L << 20 || !await ResumeRanges(f))
+                                await Receive(f);
+                            break;
+                        }
+                        catch (Exception ex) when (attempt < 2 && !ct.IsCancellationRequested &&
+                            (ex is HttpRequestException or HttpIOException or OperationCanceledException))
+                        {
+                            Update("Reconnecting");
+                            await Task.Delay(TimeSpan.FromSeconds(1 << attempt), ct);
+                        }
+                    }
                 }
             }
             total = image.Bytes;
@@ -129,14 +199,11 @@ public sealed class Transfers(Library db, HttpClient client)
                 async Task<byte[]?> ReadRange(long start)
                 {
                     var end = Math.Min(image.Bytes, start + chunk) - 1;
-                    using var request = new HttpRequestMessage(HttpMethod.Get, image.Url);
-                    request.Headers.Range = new RangeHeaderValue(start, end);
                     using var timeout = CancellationTokenSource.CreateLinkedTokenSource(stop.Token);
                     timeout.CancelAfter(TimeSpan.FromMinutes(2));
-                    using var response = await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, timeout.Token).ConfigureAwait(false);
+                    using var response = await Web.MediaResponse(client, HttpMethod.Get, image.Url, new RangeHeaderValue(start, end), timeout.Token).ConfigureAwait(false);
+                    if (response.StatusCode == HttpStatusCode.RequestedRangeNotSatisfiable) return null;
                     response.EnsureSuccessStatusCode();
-                    if (response.RequestMessage?.RequestUri is { } uri && uri != request.RequestUri)
-                        throw new InvalidDataException("Unexpected redirect.");
                     if (response.StatusCode == HttpStatusCode.OK) return null;
                     var range = response.Content.Headers.ContentRange;
                     if (response.StatusCode != HttpStatusCode.PartialContent || range?.Unit != "bytes" ||
@@ -186,12 +253,9 @@ public sealed class Transfers(Library db, HttpClient client)
 
             async Task Receive(FileStream f)
             {
-                using var req = new HttpRequestMessage(HttpMethod.Get, image.Url);
-                if (total > 0) req.Headers.Range = new RangeHeaderValue(total, null);
-                using var response = await client.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, ct);
+                using var response = await Web.MediaResponse(client, HttpMethod.Get, image.Url,
+                    total > 0 ? new RangeHeaderValue(total, null) : null, ct);
                 response.EnsureSuccessStatusCode();
-                if (response.RequestMessage?.RequestUri != null && response.RequestMessage.RequestUri != new Uri(image.Url))
-                    throw new InvalidDataException("Unexpected redirect.");
                 if (response.StatusCode == HttpStatusCode.PartialContent)
                 {
                     var range = response.Content.Headers.ContentRange;

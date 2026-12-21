@@ -95,6 +95,16 @@ using (var live = System.Diagnostics.Process.GetCurrentProcess())
 }
 if (OperatingSystem.IsWindows())
 {
+    var sdkRoot = Path.Combine(root, "SDK with spaces");
+    var bin = Directory.CreateDirectory(Path.Combine(sdkRoot, "cmdline-tools", "latest", "bin")).FullName;
+    const string packageId = "system-images;android-35;google_apis;x86_64";
+    File.WriteAllText(Path.Combine(bin, "sdkmanager.bat"), "@echo off\r\necho %~1\r\necho %~2\r\necho %~3\r\n");
+    File.WriteAllText(Path.Combine(bin, "avdmanager.bat"), "@echo off\r\necho %~2\r\n");
+    var stub = new Android(sdkRoot);
+    var actual = await stub.Manager(false, [packageId], default);
+    Test(actual.Split(['\r','\n'], StringSplitOptions.RemoveEmptyEntries).Take(2).SequenceEqual(["--sdk_root=" + sdkRoot, packageId]), "SDK root and semicolon package survive cmd parsing");
+    Test((await stub.Manager(true, ["-k", packageId], default)).Trim() == packageId, "AVD package survives cmd parsing");
+    Test(Machines.Arguments(stale with { Iso = "installer.iso" }, false).Contains("order=cd"), "Play prefers installed disk over ISO");
     db.Save("vm", "p", stale with { Id = "p", Nat = true, Pid = 0 });
     using var listener = new System.Net.Sockets.TcpListener(IPAddress.Loopback, 0);
     listener.Start();
@@ -113,6 +123,8 @@ var handler = new Fixture(bytes);
 var transfers = new Transfers(db, new HttpClient(handler));
 await transfers.Fetch(media, root, null, default);
 Test(handler.Offset == 500 && File.Exists(dest), "interrupted download resumes and verifies");
+await Transfers.Verify(dest, media with { Sha256 = "", Sha512 = Convert.ToHexString(SHA512.HashData(bytes)) }, default);
+await Reject<InvalidDataException>(() => Transfers.Verify(dest, media with { Sha512 = new string('0',128) }, default), "bad SHA-512 image rejected");
 var draft = new MachineSetup("release", "Linux lab", r, false, true, false);
 var recovery = Path.Combine(root, "recover");
 Directory.CreateDirectory(recovery);
@@ -174,11 +186,17 @@ if (args is ["qemu", var folder])
 }
 var catalog = new Catalog();
 catalog.Load("src/HazeRun/Data/catalog.json");
-Test(catalog.Items.Count == 196 && catalog.Items.All(x => Catalog.AllowedFamilies.Contains(x.Family)), "README allowlist catalog loaded with zero obsolete families");
+Test(catalog.Items.Count == 189 && catalog.Items.All(x => Catalog.AllowedFamilies.Contains(x.Family)), "README allowlist catalog loaded with zero obsolete families");
 Test(Catalog.Merge(catalog.Items.Concat(catalog.Items)).Count == catalog.Items.Count, "duplicate records");
+Test(catalog.Items.Count(x => x.Family == "BSD & Unix" && x.SubFamily == "Alternative") == 8 &&
+    !catalog.Items.Any(x => x.Family == "Alternative OS"), "alternative systems appear under BSD and Unix");
+Test(catalog.Items.Count(x => x.SubFamily == "Alternative" && x.IsOneClick) >= 5, "direct alternative OS downloads");
 var decisions = catalog.Items.Select(Capabilities.Resolve).ToList();
-Test(decisions.Count(x => x.Action == "Download & Install") == catalog.Items.Count(x => x.IsOneClick || (x.Backend == "Android Emulator" && x.Family == "Android" && x.State != "source_only" && (x.Id == "aosp-emulator-images" || x.Edition != null))), "Download & Install restricted strictly to verified_download and Android SDK targets");
-Test(catalog.Items.Where(x => x.Family == "Windows").All(x => x.LicenseLabel.Contains("Proprietary") && x.State == "manual"), "Windows marked Proprietary manual acquisition");
+Test(decisions.Count(x => x.Action == "Download & Install") == catalog.Items.Count(x => x.IsOneClick || x.Family == "Windows" || (x.Backend == "Android Emulator" && x.Family == "Android" && x.State != "source_only" && (x.Id == "aosp-emulator-images" || x.Edition != null))), "Download & Install for verified ISO, Microsoft and Android SDK targets");
+var windows = catalog.Items.Where(x => x.Family == "Windows").ToArray();
+Test(windows.Select(w => w.Name).Order().SequenceEqual(["Windows 10 Home", "Windows 11 Home"]) &&
+    windows.All(w => w.State == "microsoft" && Capabilities.Resolve(w).Action == "Download & Install"), "Home only, Microsoft in-app flow");
+Test(Android.Matching("API level 19", ["system-images/android-19/default/x86"], "x86_64").Single().EndsWith(";x86"), "legacy SDK x86 image");
 Test(Catalog.VersionKey("10").CompareTo(Catalog.VersionKey("9")) > 0, "release-aware sorting");
 var sampleOneClick = new Release("ubuntu-desktop", "Linux", "Ubuntu Desktop", "Ubuntu", "https://releases.ubuntu.com/", Version: "24.04", Arch: "amd64", Image: media, State: "verified_download", Status: "Supported");
 Test(Catalog.Reconcile([sampleOneClick], []).Single() == sampleOneClick, "failed feed preserves prior allowlist record");
@@ -212,7 +230,12 @@ using (var cancelled = new CancellationTokenSource())
 }
 if (args is ["android", var sdk, var device] && Environment.GetEnvironmentVariable("HAZERUN_SMOKE") == "1" && System.Text.RegularExpressions.Regex.IsMatch(device, "^HazeRunTest_[a-f0-9]{32}$"))
 {
-    var android = new Android(sdk, true);
+    var android = new Android(sdk, true, db);
+    if (Environment.GetEnvironmentVariable("HAZERUN_TEST_IMAGE") is { Length: > 0 } packageToCreate)
+    {
+        await android.Create(device, packageToCreate, default);
+        Test(db.Ids("avd").Contains(device), "Android device registered in My Machines");
+    }
     var before = await android.Running(default, true);
     if (before.ContainsKey(device)) throw new IOException("Test AVD already active.");
     async Task Stop()
@@ -316,6 +339,84 @@ if (args is ["providers"])
         }
         catch (Exception ex) { Console.WriteLine(source + " · " + ex.Message); Environment.ExitCode = 1; }
     }));
+}
+if (args is ["create-avd", var sdkHome])
+{
+    var isolatedHome = Directory.CreateDirectory(Path.Combine(root, "android")).FullName;
+    Environment.SetEnvironmentVariable("ANDROID_USER_HOME", isolatedHome);
+    Environment.SetEnvironmentVariable("ANDROID_AVD_HOME", Directory.CreateDirectory(Path.Combine(isolatedHome, "avd")).FullName);
+    Environment.SetEnvironmentVariable("ANDROID_EMULATOR_HOME", isolatedHome);
+    var runtime = new Android(sdkHome, true, db);
+    var package = runtime.Images().First(p => p.EndsWith(";x86_64"));
+    var target = "HazeRunTest_" + Guid.NewGuid().ToString("N");
+    await runtime.Create(target, package, default);
+    Test(db.Ids("avd").Contains(target) && runtime.ImageOf(target) == package && (await runtime.Devices(default)).Contains(target), "SDK creates and registers isolated playable AVD");
+}
+if (args is ["sdk-list", var sdkFolder])
+{
+    var packagesLive = await new Android(sdkFolder).Available(default);
+    foreach (var release in catalog.Items.Where(r => r.Family == "Android" && r.Edition != null && Capabilities.Resolve(r).Target == "SDK"))
+        Test(Android.Matching(release.Edition, packagesLive, "x86_64").Any(), release.Name + " official SDK image");
+}
+if (args is ["install-alpine", var engineDir, var alpineIso])
+{
+    var image = catalog.Items.Single(r => r.Id == "alpine-linux").Image!;
+    var manager = new Machines(db, engineDir, root, new(4096, 2, 8));
+    var vm = await manager.Create("Alpine", alpineIso, new(1024, 2, 4), false, true, !Host.Hypervisor(), default,
+        verified: image, alpinePassword: Guid.NewGuid().ToString("N"));
+    Test(vm.Iso == null && File.Exists(vm.Disk) && manager.Get(vm.Id).FileId != null, "Alpine installed and detached " + vm.Disk);
+}
+var sdkManifest = """
+    <repository><remotePackage path="system-images;android-30;google_apis;x86_64"><channelRef ref="channel-0"/>
+    <archives><archive><complete><size>1438186618</size><checksum type="sha1">6ae21030eaadc041078444d3798e4b399f3e787d</checksum></complete></archive></archives>
+    </remotePackage></repository>
+    """;
+var api30 = AndroidDownload.Parse(sdkManifest).Single();
+var sdkStage = Directory.CreateDirectory(Path.Combine(root, ".sdk", "arch")).FullName;
+using (var writing = File.Create(Path.Combine(sdkStage, api30.Checksum + ".part"), 4096, FileOptions.None))
+{
+    writing.SetLength(100);
+    Test(api30.Received(root) == 0, "locked SDK staging file handled");
+}
+Test(api30.Received(root) == 100, "Android byte count from matching archive");
+Test(!AndroidDownload.Parse(sdkManifest.Replace("channel-0", "channel-1")).Any(), "preview package excluded");
+var sampleZip = Path.Combine(root, "guest.zip");
+using (var zip = System.IO.Compression.ZipFile.Open(sampleZip, System.IO.Compression.ZipArchiveMode.Create))
+{
+    using var stream = zip.CreateEntry("folder/test.iso").Open();
+    stream.Write(bytes);
+}
+var zipMedia = new Media("https://www.ibiblio.org/guest.zip", new FileInfo(sampleZip).Length,
+    Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(sampleZip))), "https://www.ibiblio.org/test");
+var unpacked = await IsoArchive.Prepare(sampleZip, zipMedia, default);
+await IsoArchive.VerifyAttached(unpacked.Path, zipMedia, unpacked.Hash, default);
+await Reject<InvalidDataException>(() => IsoArchive.VerifyAttached(unpacked.Path, zipMedia, "wrong", default), "changed extracted image rejected");
+if (args is ["sdk-progress", var installedSdk])
+{
+    var liveArchive = await AndroidDownload.Find("API level 30", "x86_64", default) ?? throw new Exception("Missing Android 11 download");
+    Test(liveArchive.Package == api30.Package, "Google Android 11 image");
+    Console.WriteLine($"SDK progress {liveArchive.Received(installedSdk)} / {liveArchive.Bytes}");
+}
+if (args is ["test-archive", var releaseId, var archivePath])
+{
+    var archived = catalog.Items.Single(c => c.Id == releaseId).Image!;
+    var ready = await IsoArchive.Prepare(Path.GetFullPath(archivePath), archived, default);
+    await IsoArchive.VerifyAttached(ready.Path, archived, ready.Hash, default);
+    Console.WriteLine("PASS verified boot ISO " + ready.Path);
+}
+if (args is ["probe-media"])
+{
+    await Parallel.ForEachAsync(catalog.Items.Where(r => r.IsOneClick), new ParallelOptions { MaxDegreeOfParallelism = 5 }, async (release, token) =>
+    {
+        try
+        {
+            var image = release.Image!;
+            using var response = await Web.MediaResponse(Web.Client, HttpMethod.Get, image.Url, new(0, 0), token);
+            response.EnsureSuccessStatusCode();
+            Test((response.Content.Headers.ContentRange?.Length ?? response.Content.Headers.ContentLength) == image.Bytes, release.Id + " published size");
+        }
+        catch (Exception e) { Console.WriteLine($"FAIL {release.Id} {e.Message}"); Environment.ExitCode = 1; }
+    });
 }
 if (args is ["download"])
 {

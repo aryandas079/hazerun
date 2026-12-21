@@ -116,11 +116,12 @@ public sealed partial class SettingsView : UserControl
     private void UpdateCategoryChips()
     {
         if (_host == null) return;
+        bool dark = _host.IsDarkTheme;
         var accent = (Brush)Application.Current.Resources["LibraryAccent"];
         var accentFg = (Brush)Application.Current.Resources["LibraryAccentForeground"];
-        var unselectedBg = (Brush)Application.Current.Resources["ControlFillColorDefaultBrush"];
-        var unselectedFg = (Brush)Application.Current.Resources["TextFillColorPrimaryBrush"];
-        var unselectedBorder = (Brush)Application.Current.Resources["ControlStrokeColorDefaultBrush"];
+        var unselectedBg = MainWindow.Solid(dark ? Windows.UI.Color.FromArgb(24, 255, 255, 255) : Windows.UI.Color.FromArgb(14, 0, 0, 0));
+        var unselectedFg = MainWindow.Solid(dark ? Colors.White : Windows.UI.Color.FromArgb(225, 0, 0, 0));
+        var unselectedBorder = MainWindow.Solid(dark ? Windows.UI.Color.FromArgb(40, 255, 255, 255) : Windows.UI.Color.FromArgb(28, 0, 0, 0));
 
         foreach (var btn in CategoryBar.Children.OfType<Button>())
         {
@@ -464,13 +465,14 @@ public sealed partial class SettingsView : UserControl
 
     private void AddRowCore(StackPanel container, FrameworkElement leading, string title, string detail, FrameworkElement control, string keywords)
     {
+        bool dark = _host?.IsDarkTheme ?? false;
         if (container.Children.Count > 0)
         {
             container.Children.Add(new Border
             {
                 Height = 1,
                 Margin = new Thickness(16, 0, 16, 0),
-                Background = (Brush)Application.Current.Resources["DividerStrokeColorDefaultBrush"],
+                Background = MainWindow.Solid(dark ? Windows.UI.Color.FromArgb(28, 255, 255, 255) : Windows.UI.Color.FromArgb(20, 0, 0, 0)),
                 Tag = "divider"
             });
         }
@@ -493,7 +495,7 @@ public sealed partial class SettingsView : UserControl
         {
             Text = title,
             FontWeight = FontWeights.SemiBold,
-            Foreground = (Brush)Application.Current.Resources["TextFillColorPrimaryBrush"],
+            Foreground = MainWindow.Solid(dark ? Colors.White : Windows.UI.Color.FromArgb(230, 0, 0, 0)),
             VerticalAlignment = VerticalAlignment.Center
         });
         if (!string.IsNullOrWhiteSpace(detail))
@@ -508,7 +510,7 @@ public sealed partial class SettingsView : UserControl
                 {
                     Glyph = "\uE946",
                     FontSize = 13,
-                    Foreground = (Brush)Application.Current.Resources["TextFillColorSecondaryBrush"]
+                    Foreground = MainWindow.Solid(dark ? Windows.UI.Color.FromArgb(190, 255, 255, 255) : Windows.UI.Color.FromArgb(150, 0, 0, 0))
                 },
                 Flyout = new Flyout
                 {
@@ -605,6 +607,7 @@ public sealed partial class SettingsView : UserControl
 
     private Border StatusChip(string text, bool ok)
     {
+        bool dark = _host?.IsDarkTheme ?? false;
         var dotColor = MainWindow.Solid(ok
             ? Windows.UI.Color.FromArgb(255, 34, 197, 94)
             : Windows.UI.Color.FromArgb(255, 245, 158, 11));
@@ -612,8 +615,8 @@ public sealed partial class SettingsView : UserControl
         {
             CornerRadius = new CornerRadius(12),
             Padding = new Thickness(10, 4, 10, 4),
-            Background = (Brush)Application.Current.Resources["ControlFillColorSecondaryBrush"],
-            BorderBrush = (Brush)Application.Current.Resources["ControlStrokeColorDefaultBrush"],
+            Background = MainWindow.Solid(dark ? Windows.UI.Color.FromArgb(28, 255, 255, 255) : Windows.UI.Color.FromArgb(14, 0, 0, 0)),
+            BorderBrush = MainWindow.Solid(dark ? Windows.UI.Color.FromArgb(40, 255, 255, 255) : Windows.UI.Color.FromArgb(24, 0, 0, 0)),
             BorderThickness = new Thickness(1),
             Child = new StackPanel
             {
@@ -627,7 +630,7 @@ public sealed partial class SettingsView : UserControl
                         Text = text,
                         FontSize = 11.5,
                         FontWeight = FontWeights.SemiBold,
-                        Foreground = (Brush)Application.Current.Resources["TextFillColorPrimaryBrush"],
+                        Foreground = MainWindow.Solid(dark ? Colors.White : Windows.UI.Color.FromArgb(225, 0, 0, 0)),
                         VerticalAlignment = VerticalAlignment.Center
                     }
                 }

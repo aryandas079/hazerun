@@ -1,8 +1,6 @@
 using HazeRun.Core;
-using Microsoft.UI.Text;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
-using Microsoft.UI.Xaml.Media.Imaging;
 using System.Diagnostics;
 using System.IO;
 using static HazeRun.LibraryViewModel;
@@ -38,11 +36,29 @@ public sealed partial class MainWindow
     void Downloads()
     {
         CTA("Refresh", () => Now(Draw));
+        if (installing is { } currentInstall)
+        {
+            Row("\uE896", currentInstall.Name, "In progress · see progress above", "Status", () => Task.CompletedTask);
+            rows[^1].Immediate = () => Notice.Text = $"{currentInstall.Name} is in progress. {installQueue.Count} queued.";
+            foreach (var queued in installQueue)
+            {
+                Row("\uE896", queued.Name, "Queued for installation", "Remove", () => Task.CompletedTask);
+                rows[^1].Immediate = () =>
+                {
+                    for (int i = installQueue.Count; i > 0; i--)
+                    {
+                        var item = installQueue.Dequeue();
+                        if (item.Id != queued.Id) installQueue.Enqueue(item);
+                    }
+                    Draw();
+                };
+            }
+        }
         foreach (var t in S.Db.All<Transfer>("download"))
         {
             var dir = Path.GetDirectoryName(t.Path)!;
-            var state = t.State is "Connecting" or "Downloading" or "Verifying" && !t.Busy ? "Interrupted" : t.State;
-            var release = S.Catalog.Items.FirstOrDefault(r => r.Image?.Sha256 == t.Image.Sha256 && r.Image?.Bytes == t.Image.Bytes && (t.Setup == null || r.Id == t.Setup.ReleaseId));
+            var state = t.State is "Connecting" or "Reconnecting" or "Downloading" or "Verifying" && !t.Busy ? "Interrupted" : t.State;
+            var release = S.Catalog.Items.FirstOrDefault(r => r.Image?.Digest == t.Image.Digest && r.Image?.Bytes == t.Image.Bytes && (t.Setup == null || r.Id == t.Setup.ReleaseId));
             var actions = new List<(string, Func<Task>)>();
             if (release != null)
                 actions.Add((state == "Verified" ? "Install & Launch" : "Resume & Install", () => Create(release, resume: t)));
@@ -56,7 +72,7 @@ public sealed partial class MainWindow
                 bool discard = File.Exists(part) && !S.Db.All<Transfer>("download").Any(other => other.Key != t.Key && other.Path == t.Path);
                 if (discard && !await Confirm("Discard partial download?", part, "Discard")) return;
                 if (!Directory.Exists(dir)) { S.Db.Remove("download", t.Key); Draw(); return; }
-                using var held = File.Open(Tools.Child(dir, t.Image.Sha256 + ".lock"), FileMode.OpenOrCreate, FileAccess.Write, FileShare.None);
+                using var held = File.Open(Tools.Child(dir, t.Image.Digest + ".lock"), FileMode.OpenOrCreate, FileAccess.Write, FileShare.None);
                 if (discard && File.Exists(part) && !S.Db.All<Transfer>("download").Any(other => other.Key != t.Key && other.Path == t.Path))
                     File.Delete(part);
                 S.Db.Remove("download", t.Key); Draw();
@@ -65,7 +81,7 @@ public sealed partial class MainWindow
             Row("\uE896", Path.GetFileName(new Uri(t.Image.Url).AbsolutePath),
                 $"{state} · {Size(t.Received)} / {Size(t.Image.Bytes)} ({Size(remaining)} left) · {new Uri(t.Image.Url).Host}  {t.Error}",
                 state == "Verified" ? "Install" : "Manage",
-                () => Menu("Download Manager", $"{t.Image.Url}\n{t.Path}\nSHA-256: {t.Image.Sha256}", actions.ToArray()));
+                () => Menu("Download Manager", $"{t.Image.Url}\n{t.Path}\n{t.Image.DigestType}: {t.Image.Digest}", actions.ToArray()));
         }
         Section.Text = rows.Count == 0
             ? "No downloads yet. Choose an OS with Download & Install to track resumable transfers here."
@@ -174,109 +190,13 @@ public sealed partial class MainWindow
         if (os == null) { await InstallCustomOs(); return; }
         var decision = Capabilities.Resolve(os);
 
-        if (os.State == "manual" && os.Family == "Windows")
+        if (os.Family == "Windows" && os.State == "microsoft")
         {
-            var winLogo = ResolveLogo(os);
-            var winHeader = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 12 };
-            if (winLogo is not (null or "Other"))
-                winHeader.Children.Add(new Image { Source = new SvgImageSource(new Uri($"ms-appx:///Assets/Platforms/{winLogo}.svg")), Width = 40, Height = 40 });
-            winHeader.Children.Add(new StackPanel
-            {
-                VerticalAlignment = VerticalAlignment.Center,
-                Children =
-                {
-                    new TextBlock { Text = $"Install {os.Name}", FontSize = 20, FontWeight = FontWeights.SemiBold },
-                    new TextBlock { Text = $"Windows · {os.Arch ?? "x86_64"} · {os.LicenseLabel}", FontSize = 12.5, Opacity = 0.72, TextWrapping = TextWrapping.Wrap }
-                }
-            });
-            var body = Stack(
-                winHeader,
-                Label(os.InstallNotes ?? "Windows requires your own licensed ISO from Microsoft. HazeRun never bypasses activation or hardware checks."));
-            var pickBtn = new Button
-            {
-                Content = "Select downloaded ISO & Install",
-                Style = (Style)Application.Current.Resources["AccentButtonStyle"],
-                HorizontalAlignment = HorizontalAlignment.Stretch,
-                Padding = new Thickness(0, 10, 0, 10),
-                CornerRadius = new CornerRadius(6)
-            };
-            var msBtn = new Button
-            {
-                Content = "Open official Microsoft download page",
-                HorizontalAlignment = HorizontalAlignment.Stretch,
-                CornerRadius = new CornerRadius(6)
-            };
-            var cancelWin = new Button
-            {
-                Content = "Cancel",
-                Style = (Style)Application.Current.Resources["SubtleButtonStyle"],
-                HorizontalAlignment = HorizontalAlignment.Center
-            };
-            string winAction = "";
-            var winModal = new ContentDialog { XamlRoot = RootGrid.XamlRoot, Content = body };
-            pickBtn.Click += (_, _) => { winAction = "pick"; winModal.Hide(); };
-            msBtn.Click += (_, _) => { winAction = "ms"; winModal.Hide(); };
-            cancelWin.Click += (_, _) => winModal.Hide();
-            body.Children.Add(pickBtn);
-            body.Children.Add(msBtn);
-            body.Children.Add(cancelWin);
-            await winModal.ShowAsync();
-            if (winAction == "ms") Shell.Browser(os.Url);
-            else if (winAction == "pick") await InstallCustomOs();
+            await InstallWindowsHome(os);
             return;
         }
-
         if (decision.Target == "SDK")
         {
-            var sdkFolderBox = new TextBox { Text = S.Config.Sdk, HorizontalAlignment = HorizontalAlignment.Stretch };
-            var sdkBrowse = new Button { Content = new FontIcon { Glyph = "\uE8B7", FontSize = 15 }, VerticalAlignment = VerticalAlignment.Center };
-            sdkBrowse.Click += async (_, _) => { if (await Pick() is { } f) sdkFolderBox.Text = f; };
-            var sdkFolderRow = new Grid { ColumnSpacing = 8 };
-            sdkFolderRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-            sdkFolderRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-            Grid.SetColumn(sdkFolderBox, 0); Grid.SetColumn(sdkBrowse, 1);
-            sdkFolderRow.Children.Add(sdkFolderBox); sdkFolderRow.Children.Add(sdkBrowse);
-
-            var aHeader = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 12 };
-            aHeader.Children.Add(new Image { Source = new SvgImageSource(new Uri("ms-appx:///Assets/Platforms/Android.svg")), Width = 40, Height = 40 });
-            aHeader.Children.Add(new StackPanel
-            {
-                VerticalAlignment = VerticalAlignment.Center,
-                Children =
-                {
-                    new TextBlock { Text = $"Install {os.Name}", FontSize = 20, FontWeight = FontWeights.SemiBold },
-                    new TextBlock { Text = $"Android · {(S.HostInfo.Arch == "X64" ? "x86_64" : "arm64-v8a")} · Official SDK Image", FontSize = 12.5, Opacity = 0.72 }
-                }
-            });
-            var aBody = Stack(
-                aHeader,
-                Label("Downloads the matching official Android Emulator system image via SDK Manager, creates a virtual device, and boots it inside HazeRun."),
-                new StackPanel { Spacing = 6, Children = { new TextBlock { Text = "Installation folder (Android SDK)", FontWeight = FontWeights.SemiBold, FontSize = 13 }, sdkFolderRow } });
-            var aConfirm = new Button
-            {
-                Content = "Download & Install",
-                Style = (Style)Application.Current.Resources["AccentButtonStyle"],
-                HorizontalAlignment = HorizontalAlignment.Stretch,
-                Padding = new Thickness(0, 10, 0, 10),
-                CornerRadius = new CornerRadius(6)
-            };
-            var aCancel = new Button
-            {
-                Content = "Cancel",
-                Style = (Style)Application.Current.Resources["SubtleButtonStyle"],
-                HorizontalAlignment = HorizontalAlignment.Center
-            };
-            bool aProceed = false;
-            var aModal = new ContentDialog { XamlRoot = RootGrid.XamlRoot, Content = aBody };
-            aConfirm.Click += (_, _) => { aProceed = true; aModal.Hide(); };
-            aCancel.Click += (_, _) => aModal.Hide();
-            aBody.Children.Add(aConfirm);
-            aBody.Children.Add(aCancel);
-            await aModal.ShowAsync();
-            if (!aProceed) return;
-            var chosenSdk = sdkFolderBox.Text.Trim();
-            if (!string.IsNullOrWhiteSpace(chosenSdk) && chosenSdk != S.Config.Sdk)
-                Save(S.Config with { Sdk = chosenSdk });
             await InstallAndroidRelease(os, Summary(os));
             return;
         }
@@ -292,80 +212,10 @@ public sealed partial class MainWindow
             return;
         }
 
-        // Minimal one-click "Download & Install" dialog matching the user's design.
         var media = os.Image!;
         var defaultFolder = resume != null
             ? Path.GetDirectoryName(resume.Path)!
             : Path.Combine(S.Config.Storage, string.Concat(os.Name.Where(c => !Path.GetInvalidFileNameChars().Contains(c))).Trim());
-        var folderBox = new TextBox { Text = defaultFolder, HorizontalAlignment = HorizontalAlignment.Stretch };
-        var browseBtn = new Button { Content = new FontIcon { Glyph = "\uE8B7", FontSize = 15 }, VerticalAlignment = VerticalAlignment.Center };
-        browseBtn.Click += async (_, _) => { if (await Pick() is { } picked) folderBox.Text = picked; };
-
-        var logoName = ResolveLogo(os);
-        UIElement headerIcon = logoName is not (null or "Other")
-            ? new Image { Source = new SvgImageSource(new Uri($"ms-appx:///Assets/Platforms/{logoName}.svg")), Width = 40, Height = 40 }
-            : new Border { Width = 40, Height = 40, CornerRadius = new CornerRadius(8), Background = (Microsoft.UI.Xaml.Media.Brush)Application.Current.Resources["LibraryAccentSoft"], Child = new TextBlock { Text = "OS", HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center, FontWeight = FontWeights.SemiBold } };
-
-        var header = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 12 };
-        header.Children.Add(headerIcon);
-        header.Children.Add(new StackPanel
-        {
-            VerticalAlignment = VerticalAlignment.Center,
-            Children =
-            {
-                new TextBlock { Text = $"Install {os.Name}", FontSize = 20, FontWeight = FontWeights.SemiBold },
-                new TextBlock { Text = $"{os.Family} · {os.Arch ?? "x86_64"} · {os.Channel}", FontSize = 12.5, Opacity = 0.72 }
-            }
-        });
-
-        Grid StatRow(string label, string value)
-        {
-            var g = new Grid();
-            g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-            g.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-            var l = new TextBlock { Text = label, Opacity = 0.75, VerticalAlignment = VerticalAlignment.Center };
-            var v = new TextBlock { Text = value, FontWeight = FontWeights.SemiBold, VerticalAlignment = VerticalAlignment.Center };
-            Grid.SetColumn(l, 0); Grid.SetColumn(v, 1);
-            g.Children.Add(l); g.Children.Add(v);
-            return g;
-        }
-
-        var folderRow = new Grid { ColumnSpacing = 8 };
-        folderRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-        folderRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        Grid.SetColumn(folderBox, 0); Grid.SetColumn(browseBtn, 1);
-        folderRow.Children.Add(folderBox); folderRow.Children.Add(browseBtn);
-
-        var etaText = Transfers.EstimateTime(S.Db, media.Bytes) ?? "Measured on download";
-        var content = Stack(
-            header,
-            StatRow("Download size", Size(media.Bytes)),
-            StatRow("Estimated download time", etaText),
-            new StackPanel { Spacing = 6, Children = { new TextBlock { Text = "Installation folder", FontWeight = FontWeights.SemiBold, FontSize = 13 }, folderRow } });
-
-        var confirmBtn = new Button
-        {
-            Content = "Download & Install",
-            Style = (Style)Application.Current.Resources["AccentButtonStyle"],
-            HorizontalAlignment = HorizontalAlignment.Stretch,
-            Padding = new Thickness(0, 10, 0, 10),
-            CornerRadius = new CornerRadius(6)
-        };
-        var cancelBtn = new Button
-        {
-            Content = "Cancel",
-            Style = (Style)Application.Current.Resources["SubtleButtonStyle"],
-            HorizontalAlignment = HorizontalAlignment.Center
-        };
-        bool proceed = false;
-        var modal = new ContentDialog { XamlRoot = RootGrid.XamlRoot, Content = content };
-        confirmBtn.Click += (_, _) => { proceed = true; modal.Hide(); };
-        cancelBtn.Click += (_, _) => modal.Hide();
-        content.Children.Add(confirmBtn);
-        content.Children.Add(cancelBtn);
-        await modal.ShowAsync();
-        if (!proceed) return;
-
         var host = S.HostInfo;
         if (host.Runtime == "" || host.Firmware == "")
         {
@@ -374,29 +224,60 @@ public sealed partial class MainWindow
             if (host.Runtime == "" || host.Firmware == "") return;
         }
 
-        var targetDir = folderBox.Text.Trim();
+        var targetDir = defaultFolder;
         Directory.CreateDirectory(targetDir);
-        var minSpec = os.Recommended ?? os.Minimum ?? new Limits(2048, 2, 24);
-        var autoSpec = host.Suggest(minSpec);
+        var minimum = os.Minimum ?? new Limits(1024, 1, 16);
+        var preferred = host.Suggest(os.Recommended ?? minimum);
+        var cap = S.Config.Cap;
+        var active = S.Machines.List().Where(m => m.Active).Select(m => m.Resources).ToArray();
+        var autoSpec = new Limits(
+            Math.Max(minimum.Ram, Math.Min(preferred.Ram, Math.Min(host.FreeRam - 768, cap.Ram - active.Sum(m => m.Ram)))),
+            Math.Max(minimum.Cores, Math.Min(preferred.Cores, Math.Min(cap.Cores, host.Cpu) - active.Sum(m => m.Cores))),
+            Math.Max(minimum.Disk, Math.Min(preferred.Disk, cap.Disk)));
         bool useTcg = !host.Whpx || host.Arch != "X64";
         var setup = new MachineSetup(os.Id, os.Name, autoSpec, false, true, useTcg,
             resume?.Setup?.DraftId is { Length: > 0 } existingDraft ? existingDraft : Guid.NewGuid().ToString("N"), targetDir);
 
+        if (IsoArchive.NeedsSevenZip(media) && !File.Exists(IsoArchive.SevenZip))
+        {
+            if (!await InstallViaWinget("7zip.7zip", "7-Zip for compressed installation media")) return;
+            if (!File.Exists(IsoArchive.SevenZip)) throw new IOException("Install 7-Zip in Program Files to unpack this image.");
+        }
         var destIso = Transfers.Destination(media, targetDir);
         Capacity.Check(targetDir, (long)autoSpec.Disk << 30, destIso, media.Bytes);
-        host.Check(autoSpec, S.Machines.List().Where(m => m.Active).Select(m => m.Resources), S.Config.Cap, true);
+        host.Check(autoSpec, active, cap, true);
 
+        string? alpinePassword = null;
+        if (os.Id == "alpine-linux")
+        {
+            var password = new PasswordBox { Header = "Root password", MaxLength = 100 };
+            var repeat = new PasswordBox { Header = "Confirm password", MaxLength = 100 };
+            var modal = Dialog("Install Alpine Linux", Stack(Label("Choose 8–100 printable ASCII characters for the guest. Setup will install Alpine on a new virtual disk."), password, repeat), "Install", "Cancel");
+            modal.IsPrimaryButtonEnabled = false;
+            void CheckPassword(object sender, RoutedEventArgs args) => modal.IsPrimaryButtonEnabled =
+                password.Password.Length >= 8 && password.Password.All(c => c is >= ' ' and <= '~') && password.Password == repeat.Password;
+            password.PasswordChanged += CheckPassword;
+            repeat.PasswordChanged += CheckPassword;
+            if (await modal.ShowAsync() != ContentDialogResult.Primary) return;
+            alpinePassword = password.Password;
+        }
         var isoPath = await Download(media, targetDir, setup, os.Mirrors);
         Cancel.Content = "Cancel";
         Progress.IsIndeterminate = true;
 
         var manager = new Machines(S.Db, host.Runtime, targetDir, S.Config.Cap);
-        var machine = await manager.Create(os.Name, isoPath, autoSpec, false, true, useTcg, Token, os.Family, verified: media);
+        Notice.Text = media.Archived ? $"Extracting {os.Name} installation media…" : $"Preparing {os.Name} on a new virtual disk…";
+        var machine = await manager.Create(os.Name, isoPath, autoSpec, false, true, useTcg, Token, os.Family, verified: media, alpinePassword: alpinePassword);
         var key = Transfers.Id(media, Path.GetDirectoryName(isoPath)!, setup);
         if (S.Db.Get<Transfer>("download", key) is { } completed)
             S.Db.Save("download", key, completed with { Setup = null });
 
         Go(MachinesItem);
+        if (machine.Iso == null)
+        {
+            Notice.Text = $"{os.Name} is installed. Select Play and sign in as root.";
+            return;
+        }
         try { await manager.Start(machine.Id, Token); }
         finally { Draw(); }
         Notice.Text = $"{os.Name} booted into official guest installer. Complete setup inside the VM display.";
@@ -509,6 +390,49 @@ public sealed partial class MainWindow
         finally { Draw(); }
     }
 
+    readonly HashSet<string> recoveryFailures = new();
+
+    void CheckPendingAndroid()
+    {
+        if (closing || operation != null || S.Catalog.Items.Count == 0) return;
+        var pending = S.Db.All<PendingAndroid>("android-install");
+        if (pending.Count == 0) return;
+        Run(async () =>
+        {
+            foreach (var job in pending)
+            {
+                if (job.Sdk != S.Config.Sdk || recoveryFailures.Contains(job.Device)) continue;
+                var release = S.Catalog.Items.FirstOrDefault(r => r.Id == job.ReleaseId && Capabilities.Resolve(r).Target == "SDK");
+                if (release == null || !S.Android.HasTools || !S.Android.Images().Contains(job.Package)) continue;
+                try { await FinishAndroid(job, release); }
+                catch { recoveryFailures.Add(job.Device); throw; }
+            }
+        });
+    }
+
+    async Task FinishAndroid(PendingAndroid job, Release release)
+    {
+        Token.ThrowIfCancellationRequested();
+        var sdk = S.Android;
+        if (job.Sdk != S.Config.Sdk || !job.Device.StartsWith("HazeRun_", StringComparison.Ordinal))
+            throw new IOException("Check your SDK folder and retry this Android installation.");
+        var device = Android.Name(job.Device);
+        using var gate = File.Open(Tools.Child(S.Db.Root, device + ".lock"), FileMode.OpenOrCreate, FileAccess.Write, FileShare.None);
+        Progress.IsIndeterminate = true;
+        Notice.Text = $"Creating {release.Name} virtual device…";
+        if (!File.Exists(Tools.Child(Android.AvdHome, device + ".ini")))
+            await sdk.Create(device, job.Package, Token);
+        if (sdk.ImageOf(device) != job.Package) throw new IOException("The device uses a different Android image.");
+        S.Db.Transaction(() =>
+        {
+            S.Db.Save("avd", device, job.Package);
+            S.Db.Save("avd-name", device, release.Name);
+            S.Db.Remove("android-install", job.ReleaseId);
+        });
+        Go(MachinesItem);
+        Notice.Text = $"{release.Name} is ready. Select Play to start it.";
+    }
+
     async Task InstallAndroidRelease(Release os, string meta)
     {
         var sdk = S.Android;
@@ -530,7 +454,15 @@ public sealed partial class MainWindow
 
         var abi = S.HostInfo.Arch == "X64" ? "x86_64" : "arm64-v8a";
         var installed = sdk.Images().ToArray();
-        var images = os.Edition != null ? Android.Matching(os.Edition, installed, abi).ToArray() : installed;
+        var images = os.Edition != null ? Android.Matching(os.Edition, installed, abi).ToArray()
+            : installed.Where(p => p.EndsWith(";" + abi)).ToArray();
+        AndroidDownload? archive = null;
+        if (images.Length == 0 && os.Edition != null)
+        {
+            Notice.Text = $"Checking {os.Name} download size…";
+            archive = await AndroidDownload.Find(os.Edition, abi, Token);
+            if (archive != null) images = [archive.Package];
+        }
         if (images.Length == 0 && sdk.HasCommandLineTools)
         {
             Notice.Text = "Checking official Android system images…";
@@ -543,23 +475,60 @@ public sealed partial class MainWindow
                 ("Manage devices", AndroidDevices));
             return;
         }
-        var choice = Choice("System image · API, variant and ABI", images);
-        if (await Dialog(os.Name, Stack(Label(meta), choice), "Download & Install").ShowAsync() != ContentDialogResult.Primary) return;
-        var image = (string)choice.SelectedItem;
+        var image = images[0];
+        if (os.Edition == null)
+        {
+            var choice = Choice("System image · API, variant and ABI", images);
+            if (await Dialog(os.Name, Stack(Label(meta), choice), "Continue").ShowAsync() != ContentDialogResult.Primary) return;
+            image = (string)choice.SelectedItem;
+        }
+        var pending = S.Db.Get<PendingAndroid>("android-install", os.Id);
+        var job = pending != null && pending.Sdk == S.Config.Sdk && pending.Package == image
+            ? pending : new PendingAndroid(os.Id, image, "HazeRun_" + image.Split(';')[1].Replace('-', '_') + "_" + Guid.NewGuid().ToString("N")[..10], S.Config.Sdk);
         if (!installed.Contains(image))
         {
-            if (!await Confirm("Install Android system image",
+            var size = archive != null ? $" · {Size(archive.Bytes)}" : "";
+            if (!await Confirm($"Install {os.Name}{size}",
                 $"Package · {image}\nDestination · {S.Config.Sdk}\n\nContinuing confirms acceptance of the Android Software Development Kit License Agreement.",
                 "Accept & install")) return;
-            Notice.Text = $"Installing {image}…";
-            await sdk.InstallPackages([image], licensesApproved: true, Token);
-            if (!sdk.Images().Contains(image))
-                throw new IOException("Image unavailable after install. Check free space and network access.");
+            S.Db.Save("android-install", os.Id, job);
+            Notice.Text = $"Starting {os.Name} download{size}…";
+            var task = sdk.InstallPackages([image], licensesApproved: true, Token);
+            var clock = Stopwatch.StartNew();
+            long previous = 0;
+            while (!task.IsCompleted)
+            {
+                if (await Task.WhenAny(task, Task.Delay(750)) == task) break;
+                if (Token.IsCancellationRequested)
+                {
+                    Notice.Text = "Waiting for SDK Manager to finish safely. No further devices will be created.";
+                    continue;
+                }
+                var bytes = Math.Max(previous, archive?.Received(S.Config.Sdk) ?? 0);
+                if (archive == null || bytes == 0)
+                    Notice.Text = $"Waiting for SDK Manager · {os.Name}{size} · {clock.Elapsed:mm\\:ss}";
+                else if (bytes >= archive.Bytes)
+                {
+                    Progress.IsIndeterminate = true;
+                    Notice.Text = $"Verifying and extracting {os.Name} · {Size(bytes)}";
+                }
+                else
+                {
+                    Progress.IsIndeterminate = false;
+                    Progress.Value = 100d * bytes / archive.Bytes;
+                    Notice.Text = $"Downloading {os.Name} · {Progress.Value:F1}% · {Size(bytes)} of {Size(archive.Bytes)}";
+                }
+                previous = bytes;
+            }
+            try { await task; }
+            catch (OperationCanceledException) when (!closing)
+            {
+                S.Db.Remove("android-install", os.Id);
+                throw;
+            }
         }
-        var safeName = "HazeRun_" + image.Split(';')[1].Replace('-', '_') + "_" + Guid.NewGuid().ToString("N")[..10];
-        await sdk.Create(safeName, image, Token);
-        Go(MachinesItem);
-        Notice.Text = $"Launching {safeName}…";
-        await sdk.Ready(safeName, Token);
+        else S.Db.Save("android-install", os.Id, job);
+        try { await FinishAndroid(job, os); }
+        catch { recoveryFailures.Add(job.Device); throw; }
     }
 }

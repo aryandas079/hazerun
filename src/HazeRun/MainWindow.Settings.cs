@@ -510,8 +510,7 @@ public sealed partial class MainWindow
 
     internal Task ShowDiagnostics() => RunSettingsAction(async () =>
     {
-        var v = Windows.ApplicationModel.Package.Current.Id.Version;
-        var report = $"HazeRun {typeof(App).Assembly.GetName().Version?.ToString(3)} · MSIX {v.Major}.{v.Minor}.{v.Build}.{v.Revision} · .NET {Environment.Version}\n" + Diagnostics.Report(S.Db.Root);
+        var report = $"HazeRun {typeof(App).Assembly.GetName().Version?.ToString(3)} · {AboutView.PackageLabel} · .NET {Environment.Version}\n" + Diagnostics.Report(S.Db.Root);
         await Menu("Diagnostics", report,
             ("Export this report…", async () =>
             {
@@ -584,7 +583,7 @@ public sealed partial class MainWindow
             SaveState(result);
             SettingsPageView.ShowStatus(provider + " · " + result.Reason, result.State == SetupState.Ready ? InfoBarSeverity.Success : InfoBarSeverity.Warning);
             if (result.State != SetupState.Ready) return;
-            if (await Confirm(provider, result.Reason, "Browse releases")) Go(osGroup switch { "Windows" => WindowsItem, "Android" => AndroidItem, "Other systems" => AltItem, _ => LinuxItem });
+            if (await Confirm(provider, result.Reason, "Browse releases")) Go(osGroup switch { "Windows" => WindowsItem, "Android" => AndroidItem, "Other systems" => BsdItem, _ => LinuxItem });
         }
         catch (OperationCanceledException) { SaveState(new(SetupState.Cancelled, "Check cancelled.")); throw; }
         catch { SaveState(new(SetupState.Failed, "Check provider access and configuration.")); throw; }

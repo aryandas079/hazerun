@@ -33,7 +33,7 @@ public sealed class Session(Library db)
     public Applications Apps => new(Android, Machines, db);
     public Host HostInfo { get { var p = Config; return Host.Probe(p.Runtime, p.Storage); } }
     public string Downloads => Path.Combine(Config.Storage, "Images");
-    public string Cache => Path.Combine(db.Root, "catalog.json");
+    public string Cache => Path.Combine(db.Root, "catalog-home-v3.json");
     public Catalog Catalog { get; } = new();
     public void Load()
     {
@@ -52,8 +52,9 @@ public sealed class Session(Library db)
         Catalog.Errors.Clear();
         var bundled = Path.Combine(data, "catalog.json");
         if (!File.Exists(Cache) && !File.Exists(bundled)) Catalog.Errors.Add("Bundled catalog missing. Refresh sources or use Install Custom OS.");
-        try { Catalog.Load(File.Exists(Cache) ? Cache : bundled); }
-        catch (Exception ex) when (File.Exists(Cache) && ex is IOException or System.Text.Json.JsonException or InvalidDataException)
+        var useBundled = !File.Exists(Cache) || (File.Exists(bundled) && File.GetLastWriteTimeUtc(bundled) > File.GetLastWriteTimeUtc(Cache));
+        try { Catalog.Load(useBundled ? bundled : Cache); }
+        catch (Exception ex) when (!useBundled && ex is IOException or System.Text.Json.JsonException or InvalidDataException)
         {
             Catalog.Load(bundled);
             Catalog.Errors.Add("Cached catalog unreadable. Using bundled data. Refresh catalogue in Settings.");

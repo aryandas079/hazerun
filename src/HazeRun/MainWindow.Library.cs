@@ -32,8 +32,7 @@ public sealed partial class MainWindow
         item == WindowsItem ? "Windows" :
         item == LinuxItem ? "Linux" :
         item == AndroidItem ? "Android" :
-        item == BsdItem ? "BSD & Unix" :
-        item == AltItem ? "Alternative OS" : "";
+        item == BsdItem ? "BSD & Unix" : "";
 
     NavigationViewItem ItemForFamily(string family) => family switch
     {
@@ -41,12 +40,11 @@ public sealed partial class MainWindow
         "Linux" => LinuxItem,
         "Android" => AndroidItem,
         "BSD & Unix" => BsdItem,
-        "Alternative OS" => AltItem,
         _ => LinuxItem
     };
 
     bool IsCatalogPage(NavigationViewItem item) =>
-        item == WindowsItem || item == LinuxItem || item == AndroidItem || item == BsdItem || item == AltItem;
+        item == WindowsItem || item == LinuxItem || item == AndroidItem || item == BsdItem;
 
     void InitializeLibrary(Session session, string? pin)
     {
@@ -54,9 +52,14 @@ public sealed partial class MainWindow
         InitializeAppearance();
         Go(HomeItem, push: false);
         Primary.Click += (_, _) => Run(main);
-        Cancel.Click += (_, _) => operation?.Cancel();
+        Cancel.Click += (_, _) =>
+        {
+            installQueue.Clear();
+            operation?.Cancel();
+            if (page == DownloadsItem || IsCatalogPage(page)) Draw();
+        };
         Back.Click += (_, _) => Previous();
-        Results.ItemClick += (_, e) => Run(((LibraryRow)e.ClickedItem).Command);
+        Results.ItemClick += (_, e) => ActivateRow((LibraryRow)e.ClickedItem, false);
         NavView.ItemInvoked += (_, e) =>
         {
             if (e.InvokedItemContainer is NavigationViewItem target)
@@ -105,6 +108,10 @@ public sealed partial class MainWindow
         {
             await Task.Run(S.Machines.Recover);
             refresh.Start();
+            var androidRecovery = new DispatcherTimer { Interval = TimeSpan.FromSeconds(10) };
+            androidRecovery.Tick += (_, _) => CheckPendingAndroid();
+            Closed += (_, _) => androidRecovery.Stop();
+            androidRecovery.Start();
             try { await Task.Run(S.Load); }
             catch (Exception ex)
             {
@@ -119,6 +126,7 @@ public sealed partial class MainWindow
             // Non-blocking startup refresh against allowlisted official publishers.
             catalogTimer.Start();
             _ = RefreshCatalogSilently();
+            if (pin == null) DispatcherQueue.TryEnqueue(CheckPendingAndroid);
             if (pin != null)
             {
                 var entry = S.ResolvePin(pin);
@@ -202,7 +210,7 @@ public sealed partial class MainWindow
         vm.Query = Search.Text = query;
         vm.Family = string.IsNullOrEmpty(family) ? FamilyFor(target) : family;
         navigating = false;
-        Notice.Text = "";
+        if (operation == null) Notice.Text = "";
         Draw();
     }
     void CTA(string title, Func<Task> command)
@@ -216,7 +224,7 @@ public sealed partial class MainWindow
         return button;
     }
     void ActionButton(string title, Func<Task> command) => Actions.Children.Add(ButtonFor(title, command));
-    void Row(string icon, string title, string detail, string action, Func<Task> cmd, string? platform = null) => rows.Add(new(icon, title, detail, action, cmd, platform));
+    void Row(string icon, string title, string detail, string action, Func<Task> cmd, string? platform = null, Func<Task>? play = null) => rows.Add(new(icon, title, detail, action, cmd, platform) { Play = play });
 
     void Draw()
     {
@@ -274,12 +282,28 @@ public sealed partial class MainWindow
             }
             var machines = S.Machines.List();
             machineState = Fingerprint(machines);
-            Section.Text = machines.Any(x => x.Active) ? $"{machines.Count(x => x.Active)} active VM sessions" : "Your installed virtual machines and quick-install catalogue.";
+            Section.Text = machines.Any(x => x.Active) ? $"{machines.Count(x => x.Active)} active VM sessions" : "Press Play to start a machine. Select its name for management options.";
             foreach (var m in machines.Where(m => vm.Matches(m.Name)).OrderByDescending(m => m.Active))
                 Row("\uE7F4", m.Name, $"{m.State} · {m.Resources.Ram} MB · {m.Resources.Cores} CPUs · {(m.Tcg ? "TCG" : "WHPX")}  {m.Error}",
-                    m.Active ? "Manage" : "Launch", () => MachineActions(m));
+                    m.Active ? "Manage" : "Play", () => MachineActions(m), play: m.Active ? null : async () =>
+                    {
+                        try { await S.Machines.Start(m.Id, Token); }
+                        finally { Draw(); }
+                    });
             foreach (var h in S.Db.All<HyperMachine>("hyper").Where(h => vm.Matches(h.Name)))
-                Row("\uE7F4", h.Name, "Windows 11 · Hyper-V · " + h.Status, "Manage", () => HyperActions(h));
+                Row("\uE7F4", h.Name, "Windows 11 · Hyper-V · " + h.Status, "Play", () => HyperActions(h), play: async () =>
+                {
+                    var state = (await h.Run("Status", Token)).Trim();
+                    if (state is "Off" or "Saved") await h.Run("Start", Token);
+                    else if (state == "Paused") await h.Run("Resume", Token);
+                    else if (state != "Running") { await HyperActions(h); return; }
+                    h.Display();
+                });
+            foreach (var id in S.Db.Ids("avd"))
+            {
+                var title = S.Db.Get<string>("avd-name", id) ?? id;
+                if (vm.Matches(title)) Row("\uE8EA", title, "Android Emulator · " + id, "Play", async () => { await S.Android.Ready(id, Token); });
+            }
             if (page == HomeItem)
             {
                 foreach (var pin in S.Db.All<AppEntry>("pin").Where(a => a.IsVirtualApp && vm.Matches(a.Name)))
@@ -292,7 +316,7 @@ public sealed partial class MainWindow
                 {
                     Section.Text = "Select an operating system to download and install, or click Install Custom OS to bring your own image.";
                     foreach (var r in S.Catalog.Items.Where(x => x.IsOneClick).Take(6)) ReleaseRow(r);
-                    foreach (var w in S.Catalog.Items.Where(x => x.Id == "windows-11-x64-home-pro")) ReleaseRow(w);
+                    foreach (var w in S.Catalog.Items.Where(x => x.Family == "Windows")) ReleaseRow(w);
                     foreach (var a in S.Catalog.Items.Where(x => x.Id == "aosp-emulator-images")) ReleaseRow(a);
                 }
             }
@@ -314,11 +338,15 @@ public sealed partial class MainWindow
             });
             if (page == AndroidItem) ActionButton("Android devices", AndroidDevices);
             foreach (var r in vm.Releases) ReleaseRow(r);
-            var oneClickCount = vm.Releases.Count(r => r.IsOneClick);
-            Section.Text = $"{vm.Family} · {rows.Count} allowlisted entries · {oneClickCount} ready for one-click Download & Install. " +
-                (vm.Family == "Windows" ? "Windows is proprietary — your own licensed media is required." :
-                 vm.Family == "Android" ? "AOSP SDK images run in the Android Emulator; phone OTAs are excluded." :
-                 "Official images download directly from publisher mirrors with SHA-256 verification.");
+            const string empty = "No matching downloads. Check your search or change Filters to include projects without an image.";
+            if (rows.Count == 0) Notice.Text = empty;
+            else if (Notice.Text == empty) Notice.Text = "";
+            var oneClickCount = vm.Releases.Count(r => Capabilities.Resolve(r).Action == "Download & Install");
+            Section.Text = $"{vm.Family} · {rows.Count} allowlisted entries · {oneClickCount} available for Download & Install. " +
+                (vm.Family == "Windows" ? "Microsoft downloads require a Windows licence. Select Home in Setup." :
+                 vm.Family == "Android" ? "SDK images run in the Android Emulator." :
+                 page == BsdItem ? "Includes BSD, Unix and alternative systems. Choose Alternative in Filters to narrow the list." :
+                 "Official images download directly from publisher mirrors with checksum verification.");
         }
         else if (page == DownloadsItem) Downloads();
 
@@ -334,7 +362,7 @@ public sealed partial class MainWindow
             var a = displayed[i]; var b = rows[i];
             if ((a.Icon, a.Title, a.Detail, a.Action, a.Platform) != (b.Icon, b.Title, b.Detail, b.Action, b.Platform))
                 displayed[i] = b;
-            else a.Command = b.Invoke;
+            else { a.Command = b.Invoke; a.Play = b.Play; a.Install = b.Install; a.Immediate = b.Immediate; }
         }
         while (displayed.Count > rows.Count) displayed.RemoveAt(displayed.Count - 1);
         for (int i = common; i < rows.Count; i++) displayed.Add(rows[i]);
@@ -347,14 +375,15 @@ public sealed partial class MainWindow
         var channel = Choice("Release channel", ["All", "Stable", "Experimental", "Legacy"], vm.ChannelFilter);
         var lite = new CheckBox { Content = "Lightweight systems only", IsChecked = vm.LightweightOnly };
         var oss = new CheckBox { Content = "Open-source licence only", IsChecked = vm.OpenSourceOnly };
-        var oneClick = new CheckBox { Content = "One-click Download & Install only", IsChecked = vm.OneClickOnly };
+        var oneClick = new CheckBox { Content = "Show only available downloads", IsChecked = vm.OneClickOnly };
         var dialog = Dialog("Filter catalogue", Stack(arch, role, channel, lite, oss, oneClick), "Apply", "Cancel");
         dialog.SecondaryButtonText = "Reset";
         var res = await dialog.ShowAsync();
         if (res == ContentDialogResult.Secondary)
         {
             vm.ArchFilter = "All"; vm.RoleFilter = "All"; vm.ChannelFilter = "All";
-            vm.LightweightOnly = vm.OpenSourceOnly = vm.OneClickOnly = false;
+            vm.LightweightOnly = vm.OpenSourceOnly = false;
+            vm.OneClickOnly = true;
             Draw();
             return;
         }
@@ -370,7 +399,65 @@ public sealed partial class MainWindow
         }
     }
 
-    void ReleaseRow(Release r) => Row("", r.Name, Summary(r), Capabilities.Resolve(r).Action, () => Create(r), ResolveLogo(r));
+    void RowAction_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is Button { DataContext: LibraryRow row }) ActivateRow(row, true);
+    }
+
+    readonly Queue<Release> installQueue = new();
+    Release? installing;
+
+    void ReleaseRow(Release r)
+    {
+        var action = Capabilities.Resolve(r).Action;
+        bool available = action == "Download & Install";
+        if (installing?.Id == r.Id) action = "In progress";
+        else if (installQueue.Any(q => q.Id == r.Id)) action = "Queued";
+        Row("", r.Name, Summary(r), action, () => Create(r), ResolveLogo(r));
+        if (available) rows[^1].Install = r;
+    }
+
+    void ActivateRow(LibraryRow row, bool button)
+    {
+        if (row.Immediate != null) { row.Immediate(); return; }
+        if (row.Install is not { } release) { Run(button ? row.Play ?? row.Command : row.Command); return; }
+        if (installing != null)
+        {
+            if (installing.Id != release.Id && !installQueue.Any(q => q.Id == release.Id))
+                installQueue.Enqueue(release);
+            Notice.Text = $"{installing.Name} is in progress. {installQueue.Count} queued. See Download Manager.";
+            Draw();
+            return;
+        }
+        Run(async () =>
+        {
+            try
+            {
+                var next = release;
+                do
+                {
+                    installing = next;
+                    Notice.Text = $"Preparing {next.Name}…";
+                    Progress.IsIndeterminate = true;
+                    Cancel.Content = "Cancel";
+                    Draw();
+                    try { await Create(next); }
+                    catch (Exception ex) when (!Token.IsCancellationRequested && installQueue.Count > 0 && !closing)
+                    {
+                        Diagnostics.Record(S.Db.Root, ex);
+                        await Tell(next.Name + " installation stopped", Diagnostics.Message(ex));
+                    }
+                    Token.ThrowIfCancellationRequested();
+                } while (installQueue.TryDequeue(out next));
+            }
+            finally
+            {
+                installing = null;
+                installQueue.Clear();
+                if (!closing) Draw();
+            }
+        });
+    }
 
     static string? ResolveLogo(Release r)
     {

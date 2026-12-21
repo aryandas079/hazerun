@@ -1,4 +1,4 @@
-param([string]$Sdk="$env:LOCALAPPDATA\Android\Sdk",[switch]$WithApk)
+param([string]$Sdk="$env:LOCALAPPDATA\Android\Sdk",[switch]$WithApk,[switch]$CreateDevice)
 $ErrorActionPreference="Stop"
 $folder=Join-Path (Resolve-Path .) ("out\android-"+[guid]::NewGuid().ToString('N'))
 $env:ANDROID_AVD_HOME=Join-Path $folder 'avd'
@@ -20,6 +20,10 @@ $name="HazeRunTest_"+[guid]::NewGuid().ToString('N')
 if(Get-Process -Name emulator,qemu-system-x86_64 -ErrorAction SilentlyContinue){throw 'Wait for other lab tests to finish.'}
 $env:HAZERUN_HOME=$folder
 $avd=Join-Path $env:ANDROID_AVD_HOME "$name.avd"
+if ($CreateDevice) {
+    New-Item -ItemType Directory -Path $env:ANDROID_AVD_HOME | Out-Null
+    $env:HAZERUN_TEST_IMAGE=$relative.Replace('\',';')
+} else {
 New-Item -ItemType Directory -Path $avd | Out-Null
 @"
 avd.ini.encoding=UTF-8
@@ -42,6 +46,8 @@ disk.dataPartition.size=6G
 image.sysdir.1=$relative\
 tag.id=$($image.Directory.Parent.Name)
 "@ | Set-Content "$avd\config.ini" -Encoding ascii
+    $env:HAZERUN_TEST_IMAGE=$null
+}
 Write-Output $folder
 $env:HAZERUN_TEST_APK=$null
 if($WithApk){

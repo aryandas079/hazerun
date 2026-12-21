@@ -13,6 +13,8 @@ public interface ILaunch { Task Open(AppEntry app, CancellationToken ct); }
 public interface IDiscover { Task<List<AppEntry>> Search(string source, string query, CancellationToken ct); }
 public interface IInstall { Task Install(AppEntry app, CancellationToken ct); }
 
+public sealed record PendingAndroid(string ReleaseId, string Package, string Device, string Sdk);
+
 public sealed class Android(string sdk, bool isolated = false, Library? library = null) : IInventory, ILaunch
 {
     public string Emulator => Path.Combine(sdk, "emulator", "emulator.exe");
@@ -73,13 +75,23 @@ public sealed class Android(string sdk, bool isolated = false, Library? library 
         var script = Path.Combine(folder, "latest", "bin", avd ? "avdmanager.bat" : "sdkmanager.bat");
         if (!File.Exists(script) || !Regex.IsMatch(script, @"\A[\w .:()\\-]+\z") || args.Any(a => !Regex.IsMatch(a, @"\A[\w.;=-]+\z")))
             throw new IOException("Check SDK location, tool version and system image identifier.");
-        var env = new Dictionary<string, string> { { "ANDROID_HOME", sdk } };
+        var env = new Dictionary<string, string> { { "ANDROID_HOME", sdk }, { "ANDROID_SDK_ROOT", sdk } };
         if (HasJava)
         {
             var javaBin = Path.GetDirectoryName(Java);
             if (javaBin != null) env["JAVA_HOME"] = Path.GetDirectoryName(javaBin)!;
         }
-        return await Tools.Run(Tools.SystemExe("cmd.exe"), ["/d", "/c", Path.GetFileName(script), .. args], ct, 900, stdin ?? (avd ? "no" : null), Path.GetDirectoryName(script), env);
+        // cmd splits unquoted batch arguments at ';' and '='. Expand quoted values
+        // after CreateProcess argument escaping, including for the new SDK CLI shim.
+        var values = avd ? args : new[] { "--sdk_root=" + sdk }.Concat(args).ToArray();
+        var references = new List<string>();
+        for (int i = 0; i < values.Length; i++)
+        {
+            var key = "HAZERUN_SDK_ARG_" + i;
+            env[key] = "\"" + values[i] + "\"";
+            references.Add("%" + key + "%");
+        }
+        return await Tools.Run(Tools.SystemExe("cmd.exe"), ["/d", "/v:off", "/c", Path.GetFileName(script), .. references], ct, 3600, stdin ?? (avd ? "no" : null), Path.GetDirectoryName(script), env);
     }
     public async Task InstallPackages(string[] packages, bool licensesApproved, CancellationToken ct)
     {
@@ -88,8 +100,11 @@ public sealed class Android(string sdk, bool isolated = false, Library? library 
         var clean = packages.Where(p => Regex.IsMatch(p, @"\A[\w.;-]+\z")).Distinct().ToArray();
         if (clean.Length == 0) return;
         // Send explicit user-approved license acknowledgements only after confirmation in HazeRun.
-        var approvals = string.Join("\n", Enumerable.Repeat("y", 20));
+        var approvals = string.Join("\n", Enumerable.Repeat("y", clean.Length));
         await Manager(false, clean, ct, approvals);
+        foreach (var package in clean.Where(p => p.StartsWith("system-images;")))
+            if (!Images().Contains(package))
+                throw new IOException($"SDK Manager finished without installing {package}. Verify the SDK folder in Settings, available disk space and licence approval.");
     }
     public async Task<string[]> Available(CancellationToken ct)
     {
@@ -105,7 +120,8 @@ public sealed class Android(string sdk, bool isolated = false, Library? library 
         return packages.Select(p => p.Replace('/', ';')).Where(package => package.Split(';') is ["system-images", var target,
             "default" or "google_apis" or "google_apis_playstore", var arch] &&
             (target == "android-" + version || !version.Contains('.') && target == "android-" + version + ".0") &&
-            arch == abi && arch is "x86_64" or "arm64-v8a").Distinct();
+            (arch == abi && arch is "x86_64" or "arm64-v8a" || abi == "x86_64" && arch == "x86" && int.TryParse(version, out var level) && level < 21))
+            .Distinct().OrderBy(p => p.Split(';')[2] switch { "google_apis" => 0, "default" => 1, _ => 2 });
     }
 
     public static string AvdHome => Environment.GetEnvironmentVariable("ANDROID_AVD_HOME") ??

@@ -72,7 +72,7 @@ public sealed class Catalog
 
     public static readonly HashSet<string> AllowedFamilies = new(StringComparer.Ordinal)
     {
-        "Windows", "Linux", "Android", "BSD & Unix", "Alternative OS"
+        "Windows", "Linux", "Android", "BSD & Unix"
     };
 
     public List<Release> Items { get; private set; } = [];
@@ -158,6 +158,11 @@ public sealed class Catalog
         var allowlist = Items;
         var adapters = new Dictionary<string, Func<Task<List<Release>>>>
         {
+            ["KolibriOS"] = () => GetKolibri(ct),
+            ["Artix Linux"] = () => GetDesktopIso(false, ct),
+            ["openSUSE Tumbleweed"] = () => GetDesktopIso(true, ct),
+            ["NetBSD"] = () => GetNetBsd(ct),
+            ["GhostBSD"] = () => GetGhostBsd(ct),
             ["Ubuntu"] = () => GetUbuntu(ct),
             ["Ubuntu Flavours"] = () => GetUbuntuFlavours(ct),
             ["Debian"] = () => GetDebian(ct),
@@ -208,11 +213,15 @@ public sealed class Catalog
     {
         try
         {
-            using var response = await Web.Client.SendAsync(new(HttpMethod.Head, Web.Secure(url)), HttpCompletionOption.ResponseHeadersRead, ct);
-            var length = response.Content.Headers.ContentLength;
-            return response.IsSuccessStatusCode && length is > 0
-                ? new Media(url, length.Value, sha256.ToLowerInvariant(), evidence)
-                : null;
+            using var response = await Web.MediaResponse(Web.Client, HttpMethod.Head, url, null, ct);
+            var length = response.IsSuccessStatusCode ? response.Content.Headers.ContentLength : null;
+            if (length is null or <= 0)
+            {
+                using var probe = await Web.MediaResponse(Web.Client, HttpMethod.Get, url, new(0, 0), ct);
+                if (!probe.IsSuccessStatusCode) return null;
+                length = probe.Content.Headers.ContentRange?.Length ?? probe.Content.Headers.ContentLength;
+            }
+            return length is > 0 ? new Media(url, length.Value, sha256.ToLowerInvariant(), evidence) : null;
         }
         catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException && !ct.IsCancellationRequested)
         {
@@ -224,6 +233,66 @@ public sealed class Catalog
         new(id, family, name, name, media.Url, Version: version, Arch: arch, Edition: edition, Date: date,
             Format: "ISO", Image: media, State: "verified_download", Status: "Supported",
             Checked: DateTime.UtcNow.ToString("yyyy-MM-dd"));
+
+    static async Task<List<Release>> GetKolibri(CancellationToken ct)
+    {
+        const string dir = "https://builds.kolibrios.org/en_US/";
+        const string evidence = dir + "sha256sums.txt";
+        var file = Regex.Match(await Web.Text(evidence, ct),
+            @"(?im)^([a-f0-9]{64})\s+[*]?(kolibrios-([\d.]+\+\d+)-[a-f0-9]+-iso\.7z)\r?$");
+        if (!file.Success) return [];
+        var media = await HeadMedia(dir + file.Groups[2].Value, file.Groups[1].Value, evidence, ct);
+        return media == null ? [] : [Candidate("kolibrios", "BSD & Unix", "KolibriOS", file.Groups[3].Value, "x86", "Live CD", media)];
+    }
+
+    static async Task<List<Release>> GetDesktopIso(bool suse, CancellationToken ct)
+    {
+        var dir = suse ? "https://download.opensuse.org/tumbleweed/iso/" : "https://iso.artixlinux.org/iso/";
+        var evidence = dir + (suse ? "openSUSE-Tumbleweed-DVD-x86_64-Current.iso.sha256" : "sha256sums");
+        if (suse)
+        {
+            using var head = await Web.Client.SendAsync(new(HttpMethod.Head, evidence), ct);
+            if (head.Headers.Location is { } next && Regex.IsMatch(next.ToString(), @"^https://download\.opensuse\.org/tumbleweed/iso/openSUSE-Tumbleweed-DVD-x86_64-Snapshot\d{8}-Media\.iso\.sha256$"))
+                evidence = next.ToString();
+        }
+        var file = suse ? @"openSUSE-Tumbleweed-DVD-x86_64-Snapshot(\d{8})-Media\.iso" : @"artix-xfce-openrc-(\d{8})-x86_64\.iso";
+        var match = Regex.Match(await Web.Text(evidence, ct), @"(?im)^([a-f0-9]{64})\s+[*]?(" + file + @")\r?$");
+        if (!match.Success) return [];
+        var media = await HeadMedia(dir + match.Groups[2].Value, match.Groups[1].Value, evidence, ct);
+        return media == null ? [] : [Candidate(suse ? "opensuse-tumbleweed" : "artix-linux", "Linux",
+            suse ? "openSUSE Tumbleweed" : "Artix Linux", match.Groups[3].Value, "x86_64", suse ? "DVD" : "XFCE", media)];
+    }
+
+    static async Task<List<Release>> GetNetBsd(CancellationToken ct)
+    {
+        const string root = "https://cdn.netbsd.org/pub/NetBSD/";
+        var version = Regex.Matches(await Web.Text(root, ct), "href=\"NetBSD-([0-9]+[.][0-9]+)/\"")
+            .Select(m => m.Groups[1].Value).OrderByDescending(VersionKey).First();
+        var dir = root + "images/" + version + "/";
+        var file = $"NetBSD-{version}-amd64.iso";
+        var evidence = dir + "SHA512";
+        var match = Regex.Match(await Web.Text(evidence, ct), @"SHA512 \(" + Regex.Escape(file) + @"\) = ([a-fA-F0-9]{128})");
+        if (!match.Success) return [];
+        using var head = await Web.MediaResponse(Web.Client, HttpMethod.Head, dir + file, null, ct);
+        if (!head.IsSuccessStatusCode || head.Content.Headers.ContentLength is not long length) return [];
+        var media = new Media(dir + file, length, "", evidence, match.Groups[1].Value);
+        return [Candidate("netbsd", "BSD & Unix", "NetBSD", version, "amd64", "Installer", media)];
+    }
+
+    static async Task<List<Release>> GetGhostBsd(CancellationToken ct)
+    {
+        const string dir = "https://download.ghostbsd.org/releases/amd64/";
+        var ver = Regex.Matches(await Web.Text(dir, ct), "href=\"([0-9]+[.][0-9]+[.][0-9]+)/\"")
+            .Select(m => m.Groups[1].Value).OrderByDescending(VersionKey).FirstOrDefault();
+        if (ver == null) return [];
+        var file = $"GhostBSD-{ver}.iso";
+        var url = dir + ver + "/" + file;
+        var evidence = url + ".sha256";
+        var match = Regex.Match(await Web.Text(evidence, ct), @"SHA256 \(" + Regex.Escape(file) + @"\) = ([a-fA-F0-9]{64})");
+        if (!match.Success) return [];
+        var media = await HeadMedia(url, match.Groups[1].Value, evidence, ct);
+        return media == null ? [] : [Candidate("ghostbsd", "BSD & Unix", "GhostBSD", ver, "amd64", "Desktop", media)];
+    }
 
     static async Task<List<Release>> GetUbuntu(CancellationToken ct)
     {
@@ -420,8 +489,11 @@ public sealed class Catalog
             catch (HttpRequestException) { continue; }
             var match = Regex.Match(data, @"(?m)^SHA256 \((CentOS-Stream-(\d+)-[\d.]+-x86_64-boot\.iso)\) = ([a-f0-9]{64})\r?$");
             if (!match.Success) continue;
-            var media = await HeadMedia(dir + match.Groups[1].Value, match.Groups[3].Value, evidence, ct)
-                        ?? await HeadMedia($"{dir}CentOS-Stream-{match.Groups[2].Value}-latest-x86_64-boot.iso", match.Groups[3].Value, evidence, ct);
+            var file = match.Groups[1].Value;
+            var publishedSize = Regex.Match(data, @"(?m)^# " + Regex.Escape(file) + @": (\d+) bytes\r?$");
+            var media = long.TryParse(publishedSize.Groups[1].Value, out var size)
+                ? new Media(dir + file, size, match.Groups[3].Value, evidence)
+                : await HeadMedia(dir + file, match.Groups[3].Value, evidence, ct);
             if (media != null) return [Candidate("centos-stream", "Linux", "CentOS Stream", match.Groups[2].Value, "x86_64", "boot", media)];
         }
         return [];
@@ -457,8 +529,9 @@ public sealed class Catalog
     {
         var evidence = "https://cdimage.kali.org/current/SHA256SUMS";
         using var head = await Web.Client.SendAsync(new(HttpMethod.Head, evidence), ct);
-        if (head.Headers.Location is { } location && Regex.IsMatch(location.ToString(), @"^https://kali\.download/base-images/kali-[0-9.]+/SHA256SUMS$"))
-            evidence = location.AbsoluteUri;
+        if (head.Headers.Location is { IsAbsoluteUri: true } location &&
+            Regex.Match(location.AbsolutePath, @"/kali-([0-9.]+)/SHA256SUMS$") is { Success: true } release)
+            evidence = $"https://kali.download/base-images/kali-{release.Groups[1].Value}/SHA256SUMS";
         var data = await Web.Text(evidence, ct);
         var match = Regex.Match(data, @"(?m)^([a-f0-9]{64}) [* ](kali-linux-([\d.]+)-installer-amd64\.iso)\r?$");
         if (!match.Success) return [];

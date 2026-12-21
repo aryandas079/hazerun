@@ -9,9 +9,9 @@ public static class Capabilities
     public static Decision Resolve(Release r) => r.State switch
     {
         "verified_download" when !r.Retired && r.Image != null =>
-            new("Download & Install", "Official HTTPS image verified with SHA-256 before boot.", r.Backend, r.Backend, r.Image.Bytes, r.Image.Evidence),
-        "manual" when r.Family == "Windows" =>
-            new("Acquire & Install", "Proprietary Windows requires your own licensed media from Microsoft.", r.Route, r.Route, null, r.Url),
+            new("Download & Install", "Official HTTPS image verified against the publisher checksum before boot.", r.Backend, r.Backend, r.Image.Bytes, r.Image.Evidence),
+        "microsoft" when r.Family == "Windows" && r.Id is "windows-10-home" or "windows-11-home" =>
+            new("Download & Install", "Select your language in HazeRun and choose Home during Microsoft Setup.", r.Route, r.Route, null, r.Url),
         _ when r.Backend == "Android Emulator" && r.Family == "Android" && r.State != "source_only" && (r.Id == "aosp-emulator-images" || r.Edition != null) =>
             new("Download & Install", "Download the official Android Emulator system image via SDK Manager and launch it.", "SDK", "Android SDK", null, r.Url),
         "source_only" =>

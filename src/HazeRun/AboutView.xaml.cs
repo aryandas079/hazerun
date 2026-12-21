@@ -12,8 +12,23 @@ public sealed partial class AboutView : UserControl
         InitializeComponent();
         var version = typeof(App).Assembly.GetName().Version?.ToString(3);
         AboutVersionText.Text = $"Version {version}";
-        var package = Windows.ApplicationModel.Package.Current.Id.Version;
-        BuildDetails.Text = $"Version {version} · MSIX {package.Major}.{package.Minor}.{package.Build}.{package.Revision} · Windows {RuntimeInformation.ProcessArchitecture}";
+        BuildDetails.Text = $"Version {version} · {PackageLabel} · Windows {RuntimeInformation.ProcessArchitecture}";
+    }
+
+    internal static string PackageLabel
+    {
+        get
+        {
+            try
+            {
+                var package = Windows.ApplicationModel.Package.Current.Id.Version;
+                return $"MSIX {package.Major}.{package.Minor}.{package.Build}.{package.Revision}";
+            }
+            catch (Exception ex) when (ex is InvalidOperationException or COMException)
+            {
+                return "Unpackaged";
+            }
+        }
     }
 
     private void LayoutChanged(object sender, SizeChangedEventArgs e)

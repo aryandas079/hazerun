@@ -8,7 +8,7 @@ namespace HazeRun.Core;
 
 public record Machine(string Id, string Name, string Folder, string? Iso, Limits Resources, bool Nat, bool Tcg,
     string Profile = "Linux", int Pid = 0, long Started = 0, string State = "Stopped", string? Error = null, Media? Verified = null,
-    int DisplayPid = 0, long DisplayStarted = 0, string? ApprovedRoot = null, string? FileId = null, string? SessionId = null)
+    int DisplayPid = 0, long DisplayStarted = 0, string? ApprovedRoot = null, string? FileId = null, string? SessionId = null, string? ExtractedSha256 = null)
 {
     [System.Text.Json.Serialization.JsonIgnore]
     public string Disk => Tools.Child(Folder, "disk.qcow2");
@@ -160,8 +160,11 @@ public sealed class Machines(Library db, string runtime, string storage, Limits 
         });
     }
 
-    public async Task<Machine> Create(string name, string? iso, Limits resources, bool live, bool nat, bool tcg, CancellationToken ct, string profile = "Linux", Machine? clone = null, Media? verified = null)
+    public async Task<Machine> Create(string name, string? iso, Limits resources, bool live, bool nat, bool tcg, CancellationToken ct, string profile = "Linux", Machine? clone = null, Media? verified = null, string? alpinePassword = null)
     {
+        string? extractedSha256 = null;
+        if (iso != null && verified is { Archived: true })
+            (iso, extractedSha256) = await IsoArchive.Prepare(iso, verified, ct);
         if (iso != null) ValidateIso(iso);
         if (name.Trim().Length is 0 or > 80) throw new ArgumentException("Choose a machine name up to 80 characters.");
         if (live && iso == null) throw new ArgumentException("Live boot needs an ISO.");
@@ -171,7 +174,7 @@ public sealed class Machines(Library db, string runtime, string storage, Limits 
         string id = Guid.NewGuid().ToString("N");
         var dir = Tools.Child(storage, id);
         if (Directory.Exists(dir)) throw new IOException("Machine folder already exists.");
-        var m = new Machine(id, name.Trim(), dir, iso, resources, nat, tcg, live ? "Live" : profile, Verified: verified, ApprovedRoot: Path.GetFullPath(storage));
+        var m = new Machine(id, name.Trim(), dir, iso, resources, nat, tcg, live ? "Live" : profile, Verified: verified, ExtractedSha256: extractedSha256, ApprovedRoot: Path.GetFullPath(storage));
         if (!live) db.Save("creating", id, m);
         Directory.CreateDirectory(dir);
         using var destination = Lock(dir);
@@ -185,6 +188,12 @@ public sealed class Machines(Library db, string runtime, string storage, Limits 
             await Tools.Run(ImageTool, ["convert", "-f", "qcow2", "-O", "qcow2", clone.Disk, m.Disk], ct, 3600);
         }
         else if (!live) await Tools.Run(ImageTool, ["create", "-f", "qcow2", m.Disk, $"{resources.Disk}G"], ct);
+        if (alpinePassword != null)
+        {
+            if (clone != null || live || !nat) throw new InvalidOperationException("Alpine setup requires a new networked VM.");
+            await AlpineInstaller.Install(Engine, m, alpinePassword, ct);
+            m = m with { Iso = null, Verified = null };
+        }
         if (!live)
         {
             await Inspect(m.Disk, ct);
@@ -293,7 +302,7 @@ public sealed class Machines(Library db, string runtime, string storage, Limits 
         List<string> args = ["-name","HazeRun-"+m.Id,"-machine","pc","-accel",whpx?"whpx":"tcg",
             "-cpu",whpx?"qemu64":"max","-m",m.Resources.Ram.ToString(),"-smp",m.Resources.Cores.ToString(),
             "-qmp","stdio","-monitor","none","-serial","none","-nic",m.Nat?"user,model=e1000"+(pairPort.HasValue?$",hostfwd=tcp:127.0.0.1:{pairPort}-:19967":""):"none",
-            "-usb","-device","usb-tablet","-vga","std","-boot",m.Iso==null?"order=c":"order=c,once=d"];
+            "-usb","-device","usb-tablet","-vga","std","-boot",m.Iso==null?"order=c":"order=cd"];
         if (File.Exists(m.Disk)) args.AddRange(["-drive", "file=" + m.Disk.Replace(",", ",,") + ",format=qcow2,if=ide"]);
         if (m.Iso != null) args.AddRange(["-drive", "file=" + m.Iso.Replace(",", ",,") + ",media=cdrom,readonly=on,format=raw,if=ide,index=2"]);
         return args.ToArray();
@@ -308,7 +317,7 @@ public sealed class Machines(Library db, string runtime, string storage, Limits 
             Check(m.Resources, folder: m.Folder);
             if (m.FileId != null) Owned(m);
             if (m.Iso != null) ValidateIso(m.Iso);
-            if (m.Iso != null && m.Verified != null) await Transfers.Verify(m.Iso, m.Verified, ct);
+            if (m.Iso != null && m.Verified != null) await IsoArchive.VerifyAttached(m.Iso, m.Verified, m.ExtractedSha256, ct);
             if (File.Exists(m.Disk)) await Inspect(m.Disk, ct);
             else if (m.Iso == null || m.Profile != "Live") throw new IOException("Machine disk missing. Restore the original disk first.");
             if (!File.Exists(Engine)) throw new IOException("Choose the QEMU folder in Settings.");
@@ -379,7 +388,7 @@ public sealed class Machines(Library db, string runtime, string storage, Limits 
             bool whpx = !m.Tcg && Host.Hypervisor() && RuntimeInformation.OSArchitecture == Architecture.X64 && accel.Contains("whpx");
             if (!whpx && !m.Tcg) throw new IOException("WHPX unavailable. Select slower TCG in Edit resources.");
             using var media = m.Iso == null ? null : File.OpenRead(m.Iso);
-            if (m.Verified != null && m.Iso != null) await Transfers.Verify(m.Iso, m.Verified, default);
+            if (m.Verified != null && m.Iso != null) await IsoArchive.VerifyAttached(m.Iso, m.Verified, m.ExtractedSha256, default);
             if (m.FileId != null) Owned(m);
             var info = Tools.Start(Engine, Arguments(m, whpx, db.Get<Pairing>("pair", id) is { Certificate: not null } pair ? pair.Port : null));
             info.RedirectStandardInput = info.RedirectStandardOutput = info.RedirectStandardError = true;

@@ -156,6 +156,7 @@ public sealed class Library : IDisposable
     };
     static bool Absolute(string? path) => !string.IsNullOrEmpty(path) && Path.IsPathFullyQualified(path) && Path.GetFullPath(path) == path;
     public T? Get<T>(string kind, string id) => Decode<T>(Run("SELECT data FROM items WHERE kind=? AND id=?", kind, id)).FirstOrDefault();
+    public List<string> Ids(string kind) => Run("SELECT id FROM items WHERE kind=? ORDER BY rowid DESC", kind).ToList();
     public List<T> All<T>(string kind) => Decode<T>(Run("SELECT data FROM items WHERE kind=? ORDER BY rowid DESC", kind)).ToList();
     public void Save<T>(string kind, string id, T item) =>
         Run("INSERT OR REPLACE INTO items(kind,id,data,payload) VALUES(?,?,?,2)", kind, id, JsonSerializer.Serialize(item));
