@@ -347,7 +347,7 @@ public sealed partial class SettingsView : UserControl
                 PrimaryOrSecondary("Devices", () => _ = _host.OpenRemoteDevices())),
             "macos ios mac xcode simulator remote ssh");
 
-        AddOsRow(OsRows, null, "Other systems", "Boot your own compatible x86 or x64 ISO image.",
+        AddOsRow(OsRows, "Other", "Other systems", "Boot your own compatible x86 or x64 ISO image.",
             PrimaryOrSecondary("Choose ISO", () => _ = _host.ChooseCustomIso()),
             "other custom iso x86 x64 bsd");
     }

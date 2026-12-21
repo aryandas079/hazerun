@@ -212,8 +212,7 @@ public sealed partial class MainWindow
                         "Windows" => "Licensed media required",
                         _ => "Browse versions and architectures"
                     }),
-                        "Browse", () => Now(() => Go(OsItem, "", f)), f == "Other" ? null : f)
-                    { IconText = f == "Other" ? "OS" : "" });
+                        "Browse", () => Now(() => Go(OsItem, "", f)), f));
             }
             else
             {
@@ -233,7 +232,111 @@ public sealed partial class MainWindow
         "Details" => "Details",
         "Hyper-V" => "Check Hyper-V",
         _ => r.Image == null ? "Provide media" : "View image"
-    }, () => Create(r), r.Family is "Linux" or "Windows" or "Android" or "macOS" or "iOS" ? r.Family : null);
+    }, () => Create(r), ResolveLogo(r));
+    static string? ResolveLogo(Release r)
+    {
+        var n = (r.Name + " " + r.Source).ToLowerInvariant();
+        if (n.Contains("windows"))
+        {
+            if (n.Contains("windows 11")) return "win11";
+            if (n.Contains("windows 10")) return "win10";
+            if (n.Contains("windows 8")) return "win8";
+            if (n.Contains("windows 7")) return "win7";
+            if (n.Contains("vista")) return "winvista";
+            if (n.Contains("windows xp")) return "winxp";
+            if (n.Contains("windows 95") || n.Contains("windows 98") || n.Contains("millennium") || n.Contains("windows 2000")) return "win9x";
+            if (n.Contains("windows nt") || n.Contains("server 2003")) return "winnt";
+            if (n.Contains("windows 1.") || n.Contains("windows 2.") || n.Contains("windows 3.")) return "win1x";
+            if (n.Contains("server")) return "winserver";
+            return "Windows";
+        }
+        if (r.Family == "macOS" || n.Contains("macos") || n.Contains("mac os"))
+        {
+            if (n.Contains("golden gate")) return "macos-golden";
+            if (n.Contains("tahoe")) return "macos-tahoe";
+            if (n.Contains("sequoia")) return "macos-sequoia";
+            if (n.Contains("sonoma")) return "macos-sonoma";
+            if (n.Contains("ventura")) return "macos-ventura";
+            if (n.Contains("monterey")) return "macos-monterey";
+            if (n.Contains("big sur")) return "macos-bigsur";
+            if (n.Contains("os x")) return "macos-osx";
+            return "macOS";
+        }
+        if (r.Family == "iOS" || n.StartsWith("ios "))
+        {
+            if (n.Contains("ios 27")) return "ios-27";
+            if (n.Contains("ios 26")) return "ios-26";
+            if (n.Contains("ios 18")) return "ios-18";
+            if (n.Contains("ios 17")) return "ios-17";
+            if (n.Contains("ios 16")) return "ios-16";
+            if (n.Contains("ios 15")) return "ios-15";
+            if (n.Contains("ios 12")) return "ios-12";
+            return "iOS";
+        }
+        if (n.Contains("ms-dos")) return "msdos";
+        if (n.Contains("freedos")) return "freedos";
+        if (n.Contains("netware")) return "netware";
+        if (n.Contains("kubuntu")) return "kubuntu";
+        if (n.Contains("lubuntu")) return "lubuntu";
+        if (n.Contains("xubuntu")) return "xubuntu";
+        if (n.Contains("ubuntu mate")) return "ubuntumate";
+        if (n.Contains("ubuntu budgie")) return "ubuntubudgie";
+        if (n.Contains("ubuntu studio")) return "ubuntustudio";
+        if (n.Contains("ubuntu")) return "ubuntu";
+        if (n.Contains("kali")) return "kali";
+        if (n.Contains("alpine")) return "alpine";
+        if (n.Contains("debian")) return "debian";
+        if (n.Contains("fedora")) return "fedora";
+        if (n.Contains("arch linux") || n.Contains("archlinux")) return "arch";
+        if (n.Contains("mint")) return "mint";
+        if (n.Contains("opensuse")) return "opensuse";
+        if (n.Contains("suse")) return "suse";
+        if (n.Contains("manjaro")) return "manjaro";
+        if (n.Contains("centos")) return "centos";
+        if (n.Contains("rocky")) return "rocky";
+        if (n.Contains("alma")) return "alma";
+        if (n.Contains("gentoo")) return "gentoo";
+        if (n.Contains("nixos")) return "nixos";
+        if (n.Contains("pop!_os") || n.Contains("pop os")) return "popos";
+        if (n.Contains("elementary")) return "elementary";
+        if (n.Contains("zorin")) return "zorin";
+        if (n.Contains("red hat") || n.Contains("rhel")) return "redhat";
+        if (n.Contains("parrot")) return "parrot";
+        if (n.Contains("oracle linux") || n.Contains("oracle enterprise")) return "oracle";
+        if (n.Contains("slackware")) return "slackware";
+        if (n.Contains("gnome")) return "gnome";
+        if (n.Contains("void")) return "voidlinux";
+        if (n.Contains("endeavouros")) return "endeavouros";
+        if (n.Contains("mx linux")) return "mxlinux";
+        if (n.Contains("solus")) return "solus";
+        if (n.Contains("deepin")) return "deepin";
+        if (n.Contains("pureos")) return "pureos";
+        if (n.Contains("alt linux") || n.StartsWith("alt ")) return "altlinux";
+        if (n.Contains("scientific")) return "scientific";
+        if (n.Contains("endless")) return "endless";
+        if (n.Contains("anolis")) return "anolis";
+        if (n.Contains("mageia")) return "mageia";
+        if (n.Contains("mandriva") || n.Contains("mandrake")) return "mandriva";
+        if (n.Contains("circle linux")) return "circle";
+        if (n.Contains("cirros")) return "cirros";
+        if (n.Contains("asianux")) return "asianux";
+        if (n.Contains("univention")) return "univention";
+        if (n.Contains("eurolinux")) return "eurolinux";
+        if (n.Contains("miracle linux")) return "miracle";
+        if (n.Contains("trisquel")) return "trisquel";
+        if (n.Contains("clear linux")) return "clearlinux";
+        if (n.Contains("freenix")) return "freenix";
+        if (n.Contains("hyperbola")) return "hyperbola";
+        if (n.Contains("guix") || n.Contains("gnu hurd")) return "guix";
+        if (n.Contains("freebsd")) return "freebsd";
+        if (n.Contains("openbsd")) return "openbsd";
+        if (n.Contains("netbsd")) return "netbsd";
+        if (n.Contains("dragonfly")) return "dragonfly";
+        if (n.Contains("haiku")) return "haiku";
+        if (n.Contains("smartos")) return "smartos";
+        if (n.Contains("solaris") || n.Contains("openindiana") || n.Contains("omnios")) return "solaris";
+        return r.Family is "Linux" or "Windows" or "Android" or "macOS" or "iOS" ? r.Family : "Other";
+    }
 
     static TextBlock Label(string text) => new() { Text = text, TextWrapping = TextWrapping.Wrap, IsTextSelectionEnabled = true };
     static StackPanel Stack(params UIElement[] children)

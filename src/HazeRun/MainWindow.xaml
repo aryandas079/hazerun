@@ -5,7 +5,7 @@
     xmlns:local="using:HazeRun"
     Title="HazeRun">
 
-    <Grid x:Name="RootGrid">
+    <Grid x:Name="RootGrid" KeyboardAcceleratorPlacementMode="Hidden">
         <NavigationView
             x:Name="NavView"
             PaneDisplayMode="LeftMinimal"
