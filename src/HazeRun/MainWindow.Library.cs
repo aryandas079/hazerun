@@ -30,7 +30,7 @@ public sealed partial class MainWindow
     void InitializeLibrary(Session session, string? pin)
     {
         vm = new(session);
-        page = HomeItem;
+        Go(HomeItem, push: false);
         Primary.Click += (_, _) => Run(main);
         Cancel.Click += (_, _) => operation?.Cancel();
         Back.Click += (_, _) => Previous();
@@ -146,6 +146,7 @@ public sealed partial class MainWindow
     void Draw()
     {
         Workspace.Visibility = Vis(page != AboutItem);
+        AboutPage.Visibility = Vis(page == AboutItem);
         if (page == AboutItem) return;
         Back.Visibility = Vis(history.Count > 0);
         Search.Visibility = Vis(page == HomeItem || page == OsItem || page == AppsItem || page == MachinesItem);
@@ -201,14 +202,15 @@ public sealed partial class MainWindow
             {
                 Section.Text = $"{S.Catalog.Items.Count:N0} catalog entries · Availability depends on your PC";
                 foreach (var f in new[] { "Linux", "Windows", "Android", "macOS", "iOS", "Other" })
-                    Row(f == "Android" ? "\uE8EA" : "\uE774", f, $"{S.Catalog.Items.Count(x => x.Family == f)} entries · " + (f switch
+                    rows.Add(new LibraryRow("", f, $"{S.Catalog.Items.Count(x => x.Family == f)} entries · " + (f switch
                     {
                         "macOS" or "iOS" => "Requires a Mac",
                         "Android" => "Android Emulator",
                         "Windows" => "Licensed media required",
                         _ => "Browse versions and architectures"
                     }),
-                        "Browse", () => Now(() => Go(OsItem, "", f)));
+                        "Browse", () => Now(() => Go(OsItem, "", f)), f == "Other" ? null : f)
+                    { IconText = f == "Other" ? "OS" : "" });
             }
             else
             {

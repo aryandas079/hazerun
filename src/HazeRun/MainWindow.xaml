@@ -70,6 +70,12 @@
                             <DataTemplate x:DataType="local:LibraryRow">
                                 <Grid ColumnDefinitions="34,*,Auto,14" ColumnSpacing="10" AutomationProperties.Name="{x:Bind Description}">
                                     <FontIcon Glyph="{x:Bind Icon}" FontSize="19"/>
+                                    <TextBlock Text="{x:Bind IconText}" FontSize="16" FontWeight="SemiBold"
+                                               HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                                    <Border Width="32" Height="32" CornerRadius="6" Padding="3"
+                                            Background="White" Visibility="{x:Bind HasLogo}">
+                                        <Image Source="{x:Bind Logo}" Stretch="Uniform" AutomationProperties.AccessibilityView="Raw"/>
+                                    </Border>
                                     <StackPanel Grid.Column="1" Spacing="3">
                                         <TextBlock Text="{x:Bind Title}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"/>
                                         <TextBlock Text="{x:Bind Detail}" TextWrapping="Wrap" MaxLines="3" TextTrimming="CharacterEllipsis" Foreground="{ThemeResource TextFillColorSecondaryBrush}" FontSize="13"/>
@@ -81,7 +87,7 @@
                         </ListView.ItemTemplate>
                     </ListView>
                 </Grid>
-                <local:AboutView Margin="0,48,0,0" Visibility="{x:Bind AboutItem.IsSelected, Mode=OneWay}" />
+                <local:AboutView x:Name="AboutPage" Margin="0,48,0,0" Visibility="Collapsed" />
             </Grid>
         </NavigationView>
 

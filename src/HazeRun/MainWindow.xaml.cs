@@ -33,8 +33,15 @@ public sealed partial class MainWindow : Window
         {
             appWindow.Title = "HazeRun";
             appWindow.SetIcon(System.IO.Path.Combine(AppContext.BaseDirectory, "Assets", "AppIcon.ico"));
-            appWindow.Resize(Environment.GetCommandLineArgs().Contains("--compact")
-                ? new SizeInt32(640, 480) : new SizeInt32(1140, 720));
+            var displayArea = DisplayArea.GetFromWindowId(windowId, DisplayAreaFallback.Primary);
+            var size = Environment.GetCommandLineArgs().Contains("--compact")
+                ? new SizeInt32(640, 480) : new SizeInt32(1274, 855);
+            if (displayArea is not null)
+            {
+                size.Width = Math.Min(size.Width, displayArea.WorkArea.Width);
+                size.Height = Math.Min(size.Height, displayArea.WorkArea.Height);
+            }
+            appWindow.Resize(size);
 
             if (appWindow.Presenter is OverlappedPresenter presenter)
             {
@@ -42,7 +49,6 @@ public sealed partial class MainWindow : Window
                 presenter.PreferredMinimumHeight = 480;
             }
 
-            var displayArea = DisplayArea.GetFromWindowId(windowId, DisplayAreaFallback.Primary);
             if (displayArea is not null)
             {
                 var work = displayArea.WorkArea;

@@ -1,5 +1,7 @@
 # Third-party notices
 
+Platform marks identify the respective operating systems. Artwork via Wikimedia Commons includes [Tux](https://commons.wikimedia.org/wiki/File:Tux.svg) by Larry Ewing, created using GIMP, [Windows](https://commons.wikimedia.org/wiki/File:Windows_logo_-_2021.svg) by Microsoft, and Apple's [Apple logo](https://commons.wikimedia.org/wiki/File:Apple_logo_black.svg) and [iOS wordmark](https://commons.wikimedia.org/wiki/File:IOS_wordmark_(2017).svg). The [Android robot](https://commons.wikimedia.org/wiki/File:Android_robot.svg) is reproduced from work created and shared by Google and used according to terms described in the [Creative Commons 3.0 Attribution License](https://creativecommons.org/licenses/by/3.0/).
+
 HazeRun uses the .NET runtime, Windows App SDK, Microsoft.Windows.SDK.BuildTools and their build dependencies under their respective Microsoft licenses. See [Windows App SDK](https://github.com/microsoft/WindowsAppSDK) and the license files in each resolved NuGet package. Windows supplies WinSQLite. SQLite is [public domain](https://www.sqlite.org/copyright.html).
 
 The offline index includes facts extracted from [osinfo-db](https://gitlab.com/libosinfo/osinfo-db) under GPL-2.0-or-later. See osinfo-COPYING.txt in this folder. The importer in tools/Catalog and src/HazeRun.Core/Catalog.cs extracts metadata from the upstream XML without executing or bundling its scripts. Each derived record carries a source URL. The index is separate from the application code.

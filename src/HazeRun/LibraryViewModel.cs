@@ -2,8 +2,12 @@ using HazeRun.Core;
 
 namespace HazeRun;
 
-public sealed record LibraryRow(string Icon, string Title, string Detail, string Action, Func<Task> Invoke)
+public sealed record LibraryRow(string Icon, string Title, string Detail, string Action, Func<Task> Invoke, string? Platform = null)
 {
+    public Microsoft.UI.Xaml.Media.Imaging.SvgImageSource? Logo { get; } = Platform == null ? null :
+        new(new Uri($"ms-appx:///Assets/Platforms/{Platform}.svg"));
+    public bool HasLogo => Logo != null;
+    public string IconText { get; init; } = "";
     public string Description => $"{Title}, {Detail}, {Action}";
 }
 public sealed class LibraryViewModel(Session session)
