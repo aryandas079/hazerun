@@ -3,9 +3,9 @@ using System.Text.RegularExpressions;
 
 namespace HazeRun.Core;
 
-public record AppEntry(string Source, string Id, string Name, string Target, string Publisher = "", string? Link = null)
+public record AppEntry(string Source, string Id, string Name, string Target, string Publisher = "", string? Link = null, string? Image = null, string? Digest = null, string? Version = null)
 {
-    public string Key => $"{Source}:{Target}:{Id}";
+    public string Key => $"{Source}:{Target}:{Id}" + (Source == "Simulator" ? $":{Image}:{Version}" : "");
     public bool IsVirtualApp => Source is "Guest" or "Android" or "WSLg" or "Flatpak" or "Simulator";
 }
 public interface IInventory { Task<List<AppEntry>> Inventory(string target, CancellationToken ct); }
@@ -13,19 +13,45 @@ public interface ILaunch { Task Open(AppEntry app, CancellationToken ct); }
 public interface IDiscover { Task<List<AppEntry>> Search(string source, string query, CancellationToken ct); }
 public interface IInstall { Task Install(AppEntry app, CancellationToken ct); }
 
-public sealed class Android(string sdk, bool isolated = false) : IInventory, ILaunch
+public sealed class Android(string sdk, bool isolated = false, Library? library = null) : IInventory, ILaunch
 {
     public string Emulator => Path.Combine(sdk, "emulator", "emulator.exe");
     public string Adb => Path.Combine(sdk, "platform-tools", "adb.exe");
+    public bool HasCommandLineTools =>
+        new[] { "avdmanager.bat", "sdkmanager.bat" }.All(x => File.Exists(Path.Combine(sdk, "cmdline-tools", "latest", "bin", x)));
+    public bool HasTools => File.Exists(Adb) && File.Exists(Emulator) && HasCommandLineTools;
+    public static bool HasJava
+    {
+        get
+        {
+            try { return File.Exists(Java); }
+            catch (IOException) { return false; }
+        }
+    }
     public static string Java
     {
         get
         {
-            string jbr = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "Android", "Android Studio", "jbr", "bin", "java.exe");
+            var pf = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles);
+            string jbr = Path.Combine(pf, "Android", "Android Studio", "jbr", "bin", "java.exe");
             if (File.Exists(jbr)) return jbr;
             var home = Environment.GetEnvironmentVariable("JAVA_HOME");
-            if (!string.IsNullOrEmpty(home) && Path.IsPathFullyQualified(home)) return Path.Combine(home, "bin", "java.exe");
-            throw new IOException("Install Android Studio or point JAVA_HOME to a trusted JDK 17 or newer.");
+            if (!string.IsNullOrEmpty(home) && Path.IsPathFullyQualified(home))
+            {
+                var fromEnv = Path.Combine(home, "bin", "java.exe");
+                if (File.Exists(fromEnv)) return fromEnv;
+            }
+            foreach (var vendor in new[] { "Microsoft", "Eclipse Adoptium", "Java" })
+            {
+                var root = Path.Combine(pf, vendor);
+                if (!Directory.Exists(root)) continue;
+                var found = Directory.EnumerateDirectories(root, "jdk*")
+                    .OrderDescending()
+                    .Select(d => Path.Combine(d, "bin", "java.exe"))
+                    .FirstOrDefault(File.Exists);
+                if (found != null) return found;
+            }
+            throw new IOException("Java 17+ is required for Android SDK tools.");
         }
     }
     public static string Name(string value) => Regex.IsMatch(value, @"\A[A-Za-z0-9_.-]{1,100}\z") && !value.StartsWith('.') && !value.StartsWith('-')
@@ -40,28 +66,81 @@ public sealed class Android(string sdk, bool isolated = false) : IInventory, ILa
         foreach (var img in Directory.EnumerateFiles(root, "system.img", SearchOption.AllDirectories))
             yield return "system-images;" + Path.GetRelativePath(root, Path.GetDirectoryName(img)!).Replace(Path.DirectorySeparatorChar, ';');
     }
-    public async Task<string> Manager(bool avd, string[] args, CancellationToken ct)
+    public async Task<string> Manager(bool avd, string[] args, CancellationToken ct, string? stdin = null)
     {
         var folder = Path.Combine(sdk, "cmdline-tools");
-        if (!Directory.Exists(folder)) throw new IOException("Install Android SDK Command-line Tools (latest) in Android Studio → SDK Manager → SDK Tools.");
+        if (!Directory.Exists(folder)) throw new IOException("Android SDK command-line tools are missing.");
         var script = Path.Combine(folder, "latest", "bin", avd ? "avdmanager.bat" : "sdkmanager.bat");
-        if (!File.Exists(script) || !Regex.IsMatch(script, @"\A[\w .:()\\-]+\z") || args.Any(a => !Regex.IsMatch(a, @"\A[\w.;-]+\z")))
+        if (!File.Exists(script) || !Regex.IsMatch(script, @"\A[\w .:()\\-]+\z") || args.Any(a => !Regex.IsMatch(a, @"\A[\w.;=-]+\z")))
             throw new IOException("Check SDK location, tool version and system image identifier.");
         var env = new Dictionary<string, string> { { "ANDROID_HOME", sdk } };
-        var jbr = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "Android", "Android Studio", "jbr");
-        if (Directory.Exists(jbr)) env["JAVA_HOME"] = jbr;
-        return await Tools.Run(Tools.SystemExe("cmd.exe"), ["/d", "/c", Path.GetFileName(script), .. args], ct, 600, avd ? "no" : null, Path.GetDirectoryName(script), env);
+        if (HasJava)
+        {
+            var javaBin = Path.GetDirectoryName(Java);
+            if (javaBin != null) env["JAVA_HOME"] = Path.GetDirectoryName(javaBin)!;
+        }
+        return await Tools.Run(Tools.SystemExe("cmd.exe"), ["/d", "/c", Path.GetFileName(script), .. args], ct, 900, stdin ?? (avd ? "no" : null), Path.GetDirectoryName(script), env);
+    }
+    public async Task InstallPackages(string[] packages, bool licensesApproved, CancellationToken ct)
+    {
+        if (!HasCommandLineTools) throw new IOException("Set up Android SDK command-line tools first.");
+        if (!licensesApproved) throw new InvalidOperationException("Review and approve the Android SDK licenses first.");
+        var clean = packages.Where(p => Regex.IsMatch(p, @"\A[\w.;-]+\z")).Distinct().ToArray();
+        if (clean.Length == 0) return;
+        // Send explicit user-approved license acknowledgements only after confirmation in HazeRun.
+        var approvals = string.Join("\n", Enumerable.Repeat("y", 20));
+        await Manager(false, clean, ct, approvals);
     }
     public async Task<string[]> Available(CancellationToken ct)
     {
         var listing = await Manager(false, ["--list"], ct);
-        return Regex.Matches(listing, @"(?m)^\s*(system-images;android-[\w.-]+;[\w.-]+;[\w.-]+)\s*\|")
-            .Select(m => m.Groups[1].Value).Distinct().OrderDescending().ToArray();
+        return Regex.Matches(listing, @"(?m)^\s*(system-images[;/]android-[\w.-]+[;/][\w.-]+[;/][\w.-]+)(?:\s+\||\s+[\d.]+\s)")
+            .Select(m => m.Groups[1].Value.Replace('/', ';')).Distinct().OrderDescending().ToArray();
+    }
+    public static IEnumerable<string> Matching(string? edition, IEnumerable<string> packages, string abi)
+    {
+        var api = Regex.Match(edition ?? "", @"\AAPI level (\d+(?:\.\d+)?(?:-ext\d+)?)(?:,|\z)");
+        if (!api.Success) return [];
+        var version = api.Groups[1].Value;
+        return packages.Select(p => p.Replace('/', ';')).Where(package => package.Split(';') is ["system-images", var target,
+            "default" or "google_apis" or "google_apis_playstore", var arch] &&
+            (target == "android-" + version || !version.Contains('.') && target == "android-" + version + ".0") &&
+            arch == abi && arch is "x86_64" or "arm64-v8a").Distinct();
+    }
+
+    public static string AvdHome => Environment.GetEnvironmentVariable("ANDROID_AVD_HOME") ??
+        Path.Combine(Environment.GetEnvironmentVariable("ANDROID_USER_HOME") ??
+        Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".android"), "avd");
+    public string ImageOf(string target)
+    {
+        var ini = Tools.Child(AvdHome, Name(target) + ".ini");
+        static string Field(string file, string key) => File.ReadLines(file).Select(l => l.Split('=', 2))
+            .Where(p => p.Length == 2 && p[0].Trim() == key).Select(p => p[1].Trim()).SingleOrDefault()
+            ?? throw new IOException("AVD configuration incomplete. Check Device Manager.");
+        var dir = Field(ini, "path");
+        if (!Path.IsPathFullyQualified(dir)) throw new IOException("Unknown AVD location.");
+        var config = Tools.Child(dir, "config.ini");
+        var image = Field(config, "image.sysdir.1").TrimEnd('/', '\\').Replace('\\', ';').Replace('/', ';');
+        if (!Images().Contains(image) || !image.EndsWith(";" + Field(config, "abi.type"), StringComparison.Ordinal))
+            throw new IOException("Missing image or incompatible ABI. Check the selected SDK.");
+        if (library?.Get<string>("avd", target) is string expected && expected != image)
+            throw new IOException("AVD image changed. Re-select the intended device.");
+        return image;
+    }
+    public static bool Foreground(string state, string component)
+    {
+        static string Full(string s) => s.Split('/') is [var pkg, var activity] && activity.StartsWith('.') ? pkg + "/" + pkg + activity : s;
+        return state.Split('\n').Where(l => l.Contains("ResumedActivity", StringComparison.OrdinalIgnoreCase))
+            .SelectMany(l => Regex.Matches(l, @"(?<=\s)[\w.]+/[\w.$]+(?=\s|})")).Any(m => Full(m.Value) == Full(component));
     }
     public async Task Create(string name, string image, CancellationToken ct)
     {
         if (!Images().Contains(image)) throw new IOException("Install the selected SDK image first.");
+        if ((await Devices(ct)).Contains(name, StringComparer.OrdinalIgnoreCase) || File.Exists(Tools.Child(AvdHome, Name(name) + ".ini")))
+            throw new IOException("AVD name already in use. Choose a new name.");
         await Manager(true, ["create", "avd", "-n", Name(name), "-k", image], ct);
+        if (ImageOf(name) != image) throw new IOException("Created AVD does not match the selected package.");
+        library?.Save("avd", name, image);
     }
 
     public async Task<Dictionary<string, string>> Running(CancellationToken ct, bool includeBooting = false)
@@ -83,7 +162,7 @@ public sealed class Android(string sdk, bool isolated = false) : IInventory, ILa
     }
     public async Task<string> Ready(string target, CancellationToken ct)
     {
-        Name(target);
+        ImageOf(target);
         var running = await Running(ct, true);
         Process? process = null;
         if (!running.ContainsKey(target))
@@ -115,18 +194,21 @@ public sealed class Android(string sdk, bool isolated = false) : IInventory, ILa
     }
     public async Task<string> On(string target, string serial, string[] args, CancellationToken ct)
     {
+        ImageOf(target);
         if (!(await Running(ct, args is ["emu", "kill"])).TryGetValue(target, out var found) || found != serial) throw new IOException("Selected emulator disconnected.");
         return await Tools.Run(Adb, ["-s", serial, .. args], ct, 120);
     }
     public async Task<List<AppEntry>> Inventory(string target, CancellationToken ct)
     {
         var serial = await Ready(target, ct);
+        var image = ImageOf(target);
         var raw = await On(target, serial, ["shell", "cmd", "package", "query-activities", "--brief", "--components", "-a", "android.intent.action.MAIN", "-c", "android.intent.category.LAUNCHER"], ct);
         return Regex.Matches(raw, @"(?m)^([A-Za-z0-9_.]+)/[\w.$]+").Select(m => m.Groups[1].Value).Distinct()
-            .Select(id => new AppEntry("Android", id, id, target)).ToList();
+            .Select(id => new AppEntry("Android", id, id, target, Image: image)).ToList();
     }
     public async Task Open(AppEntry app, CancellationToken ct)
     {
+        if (app.Image == null || ImageOf(app.Target) != app.Image) throw new IOException("Re-select this emulator and pin the app again to confirm the image.");
         var serial = await Ready(app.Target, ct);
         string? activity = null;
         for (int i = 0; i < 15; i++)
@@ -143,19 +225,25 @@ public sealed class Android(string sdk, bool isolated = false) : IInventory, ILa
         for (int attempt = 0; attempt < 15; attempt++)
         {
             var state = await On(app.Target, serial, ["shell", "dumpsys", "activity", "activities"], ct);
-            if (state.Split('\n').Any(l => l.Contains("ResumedActivity", StringComparison.OrdinalIgnoreCase) && l.Contains(app.Id + "/"))) break;
-            if (attempt == 14) throw new IOException("Android did not resume the app. Unlock the emulator and check device restrictions. " + output[..Math.Min(180, output.Length)]);
+            if (Foreground(state, activity)) break;
+            if (attempt == 14) throw new IOException("Android did not resume the selected activity. Check the display, profile and required services.");
             await Task.Delay(1000, ct);
         }
         if (!isolated)
         {
-            var window = Process.GetProcesses().FirstOrDefault(p => p.MainWindowTitle.Contains(app.Target) && p.MainWindowTitle.Contains("Android Emulator"));
-            if (window != null) Machines.Focus(window);
+            var port = serial["emulator-".Length..];
+            var pattern = @"\AAndroid Emulator\s*[-:]\s*" + Regex.Escape(app.Target) + @"\s*[:(]\s*" + Regex.Escape(port) + @"\)?\z";
+            var windows = Process.GetProcessesByName("qemu-system-x86_64").Where(p => Regex.IsMatch(p.MainWindowTitle, pattern)).ToList();
+            if (windows.Count == 1) Machines.Focus(windows[0]);
+            else throw new IOException("App resumed. Select the emulator display manually.");
         }
     }
     public async Task<AppEntry> Inspect(string path, string target, CancellationToken ct)
     {
         if (!path.EndsWith(".apk", StringComparison.OrdinalIgnoreCase) || !Path.IsPathFullyQualified(path)) throw new IOException("Select a local APK.");
+        using var reviewed = File.OpenRead(path);
+        var digest = Convert.ToHexString(await System.Security.Cryptography.SHA256.HashDataAsync(reviewed, ct));
+        var image = ImageOf(target);
         var aapt = Directory.GetFiles(Path.Combine(sdk, "build-tools"), "aapt.exe", SearchOption.AllDirectories).OrderDescending().First();
         string raw = await Tools.Run(aapt, ["dump", "badging", path], ct);
         string pkg = Regex.Match(raw, @"package: name='([\w.]+)'").Groups[1].Value;
@@ -172,10 +260,14 @@ public sealed class Android(string sdk, bool isolated = false) : IInventory, ILa
         var evidence = await Tools.Run(java, ["-jar", signer, "verify", "--print-certs", path], ct);
         var cert = string.Join("\n", evidence.Split('\n').Where(line => line.Contains("certificate DN:") || line.Contains("certificate SHA-256 digest:")));
         if (cert == "") throw new InvalidDataException("Unable to verify APK signer.");
-        return new("Local APK", Name(pkg), Path.GetFileName(path), target, "Publisher not independently verified\n" + cert, path);
+        var version = Regex.Match(raw, @"versionCode='(\d+)'").Groups[1].Value;
+        if (version == "") throw new InvalidDataException("APK version missing.");
+        return new("Local APK", Name(pkg), Path.GetFileName(path), target,
+            $"Version code {version}\nSHA-256 {digest}\nImage {image}\nPublisher not independently verified\n" + cert, path, image, digest, version);
     }
     public async Task InstallApk(AppEntry app, CancellationToken ct)
     {
+        if (app.Image == null || ImageOf(app.Target) != app.Image) throw new IOException("Re-select this emulator and pin the app again to confirm the image.");
         var serial = await Ready(app.Target, ct);
         using var file = File.OpenRead(app.Link!);
         if (await Inspect(app.Link!, app.Target, ct) != app) throw new InvalidDataException("APK package or signer changed. Select the file again.");

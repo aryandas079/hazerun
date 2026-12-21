@@ -19,42 +19,20 @@ public sealed partial class MainWindow
     internal async Task<bool> Runtime()
     {
         if (await Pick() is not { } folder) return false;
-        if (!File.Exists(Path.Combine(folder, "qemu-img.exe")) || !File.Exists(Path.Combine(folder, "qemu-system-x86_64.exe")))
-            throw new IOException("Select the folder containing qemu-img.exe and qemu-system-x86_64.exe.");
+        if (Host.Probe(folder, S.Config.Storage).Firmware == "")
+            throw new IOException("Select the folder containing qemu-img.exe, qemu-system-x86_64.exe and bios-256k.bin.");
         Save(S.Config with { Runtime = folder });
         return true;
     }
 
     internal void SettingsPage() => SettingsPageView.Refresh(this);
 
-    internal async Task RunSettingsAction(Func<Task> action, string? successMessage = null)
+    internal Task RunSettingsAction(Func<Task> action, string? successMessage = null) => Execute(async () =>
     {
-        if (operation != null) return;
-        operation = new();
-        SettingsPageView.SetBusy(true);
-        try
-        {
-            await action();
-            if (!string.IsNullOrWhiteSpace(successMessage))
-                SettingsPageView.ShowStatus(successMessage, InfoBarSeverity.Success);
-        }
-        catch (OperationCanceledException)
-        {
-            SettingsPageView.ShowStatus("Operation cancelled.", InfoBarSeverity.Warning);
-        }
-        catch (Exception ex)
-        {
-            S.Db.Save("settings", "diagnostic", DateTime.UtcNow.ToString("u") + " · Settings · " + ex.GetType().Name);
-            SettingsPageView.ShowStatus(ex.Message, InfoBarSeverity.Error);
-        }
-        finally
-        {
-            operation.Dispose();
-            operation = null;
-            SettingsPageView.SetBusy(false);
-            if (page == SettingsItem) SettingsPageView.Refresh(this);
-        }
-    }
+        await action();
+        if (!string.IsNullOrWhiteSpace(successMessage))
+            SettingsPageView.ShowStatus(successMessage, InfoBarSeverity.Success);
+    }, settings: true);
 
     internal string DetectQemuFolder()
     {
@@ -81,11 +59,6 @@ public sealed partial class MainWindow
     internal async Task ShowPcCheckDialog()
     {
         var detectedQemu = DetectQemuFolder();
-        if (!string.IsNullOrEmpty(detectedQemu) && !string.Equals(S.Config.Runtime, detectedQemu, StringComparison.OrdinalIgnoreCase))
-        {
-            Save(S.Config with { Runtime = detectedQemu });
-        }
-
         var host = S.HostInfo;
         SettingsPageView.Refresh(this);
         var biosStatus = !string.IsNullOrEmpty(host.Firmware)
@@ -104,61 +77,201 @@ public sealed partial class MainWindow
         await Tell("This PC check", report);
     }
 
-    internal Task ConfigureQemuRuntime() => RunSettingsAction(async () =>
+    internal async Task<bool> InstallViaWinget(string id, string label, Func<Task>? afterInstall = null)
     {
-        var detected = DetectQemuFolder();
-        bool hasWinget = File.Exists(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Microsoft", "WindowsApps", "winget.exe"));
-
-        var actions = new List<(string, Func<Task>)>();
-        if (hasWinget && string.IsNullOrEmpty(detected))
+        if (!WingetSetup.Available)
         {
-            actions.Add(("Install QEMU via winget", async () =>
+            await Tell(label, "WinGet is not available on this Windows PC. Choose an existing executable folder instead.");
+            return false;
+        }
+        Notice.Text = $"Checking {label} package details…";
+        var info = await WingetSetup.Show(id, Token);
+        var details = $"Package · {info.Name} ({info.Id})\n" +
+                      $"Version · {info.Version}\n" +
+                      $"Publisher · {info.Publisher}\n" +
+                      $"License · {info.License}\n" +
+                      (string.IsNullOrEmpty(info.Sha256) ? "" : $"SHA-256 · {info.Sha256}\n") +
+                      "\nHazeRun will run the official interactive installer directly in this app. Review any UAC prompt and installer terms before continuing.";
+        if (!await Confirm($"Install {label}", details, "Install now")) return false;
+        Notice.Text = $"Installing {label} {info.Version}…";
+        await WingetSetup.Install(info, Token);
+        if (afterInstall != null) await afterInstall();
+        Notice.Text = $"{label} installed.";
+        return true;
+    }
+
+    internal async Task<bool> InstallAndroidSdkTools(bool installRuntimePackages = true)
+    {
+        var sdk = S.Config.Sdk;
+        if (!Android.HasJava)
+        {
+            if (!await Confirm("Java 17 required", "Android SDK tools require Java 17 or newer. Install Microsoft Build of OpenJDK 17 inside HazeRun now?", "Review OpenJDK 17"))
+                return false;
+            if (!await InstallViaWinget("Microsoft.OpenJDK.17", "OpenJDK 17")) return false;
+            if (!Android.HasJava)
+                throw new IOException("Java was installed, but java.exe was not detected yet. Restart HazeRun and retry.");
+        }
+        if (!S.Android.HasCommandLineTools)
+        {
+            Notice.Text = "Checking latest Android SDK command-line tools…";
+            var pkg = await SdkRepository.FetchLatest(Token);
+            var review = $"Component · Android SDK Command-line Tools (rev {pkg.Revision})\n" +
+                         $"Source · {pkg.Url}\n" +
+                         $"Size · {Size(pkg.Size)}\n" +
+                         $"SHA-1 · {pkg.Sha1}\n" +
+                         $"Destination · {Path.Combine(sdk, "cmdline-tools", "latest")}\n\n" +
+                         "By continuing, you agree to download and extract Google's official Android SDK command-line tools directly into your SDK folder.";
+            if (!await Confirm("Install Android SDK tools", review, "Install")) return false;
+            var progress = new Progress<(long Done, long Total, string Stage)>(p =>
             {
-                var winget = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Microsoft", "WindowsApps", "winget.exe");
-                SettingsPageView.ShowStatus("Installing QEMU via winget…", InfoBarSeverity.Informational);
-                await Tools.Run(winget, ["install", "--id", "SoftwareFreedomConservancy.QEMU", "--exact", "--accept-package-agreements", "--accept-source-agreements"], Token, 600);
-                var found = DetectQemuFolder();
-                if (!string.IsNullOrEmpty(found))
+                if (operation == null) return;
+                Progress.IsIndeterminate = p.Total <= 0;
+                if (p.Total > 0) Progress.Value = 100d * p.Done / p.Total;
+                Notice.Text = $"{p.Stage} · {Size(p.Done)} / {Size(p.Total)}";
+            });
+            await SdkRepository.InstallCommandLineTools(sdk, pkg, progress, Token);
+            Progress.IsIndeterminate = true;
+        }
+        if (installRuntimePackages)
+        {
+            var missing = new List<string>();
+            if (!File.Exists(S.Android.Adb)) missing.Add("platform-tools");
+            if (!File.Exists(S.Android.Emulator)) missing.Add("emulator");
+            if (missing.Count > 0)
+            {
+                if (!await Confirm("Install Android runtime",
+                    $"Install {string.Join(" and ", missing)} into {sdk}?\n\nContinuing confirms acceptance of the Android Software Development Kit License Agreement inside HazeRun.",
+                    "Accept & install")) return false;
+                Notice.Text = $"Installing {string.Join(", ", missing)}…";
+                await S.Android.InstallPackages(missing.ToArray(), licensesApproved: true, Token);
+            }
+        }
+        var local = Capabilities.Local("SDK", S.HostInfo, S.Android.HasTools);
+        S.Db.Save("provider", "SDK", local);
+        if (page == SettingsItem)
+            SettingsPageView.ShowStatus("SDK · " + local.Reason, local.State == SetupState.Ready ? InfoBarSeverity.Success : InfoBarSeverity.Warning);
+        return S.Android.HasCommandLineTools;
+    }
+
+    internal Task CompleteOneClickSetup() => RunSettingsAction(async () =>
+    {
+        var host = S.HostInfo;
+        var qemuMissing = host.Runtime == "" || host.Firmware == "";
+        var javaMissing = !Android.HasJava;
+        var sdkMissing = !S.Android.HasTools;
+        var vncMissing = DetectTigerVncExe() == "";
+
+        var qemuBox = new CheckBox { Content = "QEMU + BIOS (for Linux, older Windows & custom ISOs)", IsChecked = qemuMissing, IsEnabled = qemuMissing };
+        var sdkBox = new CheckBox { Content = "Android SDK tools + Emulator + Platform Tools (with OpenJDK 17 if needed)", IsChecked = sdkMissing, IsEnabled = sdkMissing };
+        var vncBox = new CheckBox { Content = "TigerVNC viewer (for Remote Mac desktop tunnels)", IsChecked = vncMissing, IsEnabled = vncMissing };
+        var note = Label(
+            $"Storage folder · {S.Config.Storage}\n" +
+            $"Android SDK folder · {S.Config.Sdk}\n\n" +
+            "Selected components are installed directly inside HazeRun using official sources (no external browser redirects). " +
+            "You will review each publisher, version, size and license before installation.\n\n" +
+            "Note: Windows 11 Hyper-V uses Windows' built-in feature and licensed media. macOS and iOS require a Mac you control under Apple's license.");
+
+        if (await Dialog("Complete one-click setup", Stack(qemuBox, sdkBox, vncBox, note), "Start setup", "Cancel").ShowAsync() != ContentDialogResult.Primary)
+            return;
+
+        var report = new List<string>();
+        Directory.CreateDirectory(S.Config.Storage);
+        using (new FileStream(Tools.Child(S.Config.Storage, Guid.NewGuid().ToString("N")), FileMode.CreateNew, FileAccess.Write, FileShare.None, 1, FileOptions.DeleteOnClose)) { }
+        report.Add("Storage · Writable");
+
+        if (qemuBox.IsChecked == true)
+        {
+            try
+            {
+                var ok = await InstallViaWinget("SoftwareFreedomConservancy.QEMU", "QEMU", () =>
                 {
-                    Save(S.Config with { Runtime = found });
-                    SettingsPageView.ShowStatus($"QEMU installed and configured ({found}).", InfoBarSeverity.Success);
-                }
-                else
+                    var detected = DetectQemuFolder();
+                    if (!string.IsNullOrEmpty(detected) && Host.Probe(detected, S.Config.Storage).Firmware != "")
+                        Save(S.Config with { Runtime = detected });
+                    return Task.CompletedTask;
+                });
+                var qemuState = Capabilities.Local("QEMU", S.HostInfo, S.Android.HasTools);
+                S.Db.Save("provider", "QEMU", qemuState);
+                report.Add(ok ? $"QEMU · {qemuState.State} ({qemuState.Reason})" : "QEMU · Skipped");
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                S.Db.Save("provider", "QEMU", new SetupResult(SetupState.Failed, Diagnostics.Message(ex)));
+                report.Add("QEMU · Failed (" + Diagnostics.Message(ex) + ")");
+            }
+        }
+        else report.Add($"QEMU · {(qemuMissing ? "Skipped" : "Ready")}");
+
+        if (sdkBox.IsChecked == true)
+        {
+            try
+            {
+                var ok = await InstallAndroidSdkTools(installRuntimePackages: true);
+                var sdkState = Capabilities.Local("SDK", S.HostInfo, S.Android.HasTools);
+                S.Db.Save("provider", "SDK", sdkState);
+                report.Add(ok ? $"Android SDK · {sdkState.State} ({sdkState.Reason})" : "Android SDK · Skipped");
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                S.Db.Save("provider", "SDK", new SetupResult(SetupState.Failed, Diagnostics.Message(ex)));
+                report.Add("Android SDK · Failed (" + Diagnostics.Message(ex) + ")");
+            }
+        }
+        else report.Add($"Android SDK · {(sdkMissing ? "Skipped" : "Ready")}");
+
+        if (vncBox.IsChecked == true)
+        {
+            try
+            {
+                var ok = await InstallViaWinget("TigerVNC.TigerVNC", "TigerVNC viewer", () =>
                 {
-                    SettingsPageView.ShowStatus("QEMU installer finished. Choose its folder if installed in a custom path.", InfoBarSeverity.Warning);
-                }
-            }));
+                    var detected = DetectTigerVncExe();
+                    if (!string.IsNullOrEmpty(detected)) Save(S.Config with { Viewer = detected });
+                    return Task.CompletedTask;
+                });
+                report.Add(ok && DetectTigerVncExe() != "" ? "TigerVNC · Ready" : ok ? "TigerVNC · Installed (pick vncviewer.exe)" : "TigerVNC · Skipped");
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                report.Add("TigerVNC · Failed (" + Diagnostics.Message(ex) + ")");
+            }
+        }
+        else report.Add($"TigerVNC · {(vncMissing ? "Skipped" : "Ready")}");
+
+        try
+        {
+            await Shell.ScriptRun("HyperV", ["-Action", "Check"], Token);
+            S.Db.Save("provider", "Hyper-V", new SetupResult(SetupState.Ready, "Hyper-V management available."));
+            report.Add("Hyper-V (Windows 11) · Ready (licensed media required)");
+        }
+        catch (IOException)
+        {
+            S.Db.Save("provider", "Hyper-V", new SetupResult(SetupState.Missing, "Hyper-V unavailable or access denied."));
+            report.Add("Hyper-V (Windows 11) · Not enabled or permission required");
         }
 
-        actions.Add(("Auto-detect QEMU", () =>
-        {
-            var found = DetectQemuFolder();
-            if (!string.IsNullOrEmpty(found))
-            {
-                Save(S.Config with { Runtime = found });
-                SettingsPageView.ShowStatus($"QEMU detected at {found}.", InfoBarSeverity.Success);
-            }
-            else
-            {
-                SettingsPageView.ShowStatus("QEMU not found in Program Files, PATH, Scoop, or C:\\tools\\qemu.", InfoBarSeverity.Warning);
-            }
-            return Task.CompletedTask;
-        }));
+        report.Add("macOS & iOS · Connect a Mac you control in Remote Devices");
+        if (javaMissing && sdkBox.IsChecked == true && !Android.HasJava)
+            report.Add("Java 17 · Restart HazeRun if freshly installed");
 
-        actions.Add(("Choose folder…", async () =>
-        {
-            if (await Runtime())
-                SettingsPageView.ShowStatus("QEMU runtime folder saved.", InfoBarSeverity.Success);
-        }));
-
-        actions.Add(("Official download page", () => Now(() => Shell.Browser("https://www.qemu.org/download/#windows"))));
-
-        var info = string.IsNullOrEmpty(detected)
-            ? "QEMU is not detected yet. Install it with winget, auto-detect an existing installation, or select the folder containing qemu-img.exe and qemu-system-x86_64.exe."
-            : $"Current QEMU runtime:\n{detected}";
-
-        await Menu("QEMU runtime", info, actions.ToArray());
+        var summary = string.Join("\n", report);
+        SettingsPageView.ShowStatus("Setup pass finished. See summary for each component.", InfoBarSeverity.Informational);
+        await Tell("Setup summary", summary);
     });
+
+    internal Task ConfigureQemuRuntime() => RunSettingsAction(() => Menu("QEMU runtime",
+        "Install QEMU directly inside HazeRun or choose an existing folder. Detected candidate (unconfirmed) · " + DetectQemuFolder(),
+        ("Install QEMU in HazeRun", async () =>
+        {
+            await InstallViaWinget("SoftwareFreedomConservancy.QEMU", "QEMU", () =>
+            {
+                var detected = DetectQemuFolder();
+                if (!string.IsNullOrEmpty(detected) && Host.Probe(detected, S.Config.Storage).Firmware != "")
+                    Save(S.Config with { Runtime = detected });
+                return Task.CompletedTask;
+            });
+        }),
+        ("Choose folder…", async () => { await Runtime(); })));
 
     internal Task ChangeStorageFolder() => RunSettingsAction(async () =>
     {
@@ -213,7 +326,8 @@ public sealed partial class MainWindow
             TextWrapping = TextWrapping.Wrap
         };
 
-        var dialog = Dialog("Resource limits", Stack(ram, cpu, hint), "Save", "Cancel");
+        var disk = Number("Per new virtual disk (GB)", cfg.Cap.Disk, 1, 2048);
+        var dialog = Dialog("Resource limits", Stack(ram, cpu, disk, hint), "Save", "Cancel");
         dialog.SecondaryButtonText = "Recommended";
         var result = await dialog.ShowAsync();
         if (result == ContentDialogResult.Secondary)
@@ -223,9 +337,9 @@ public sealed partial class MainWindow
         }
         else if (result == ContentDialogResult.Primary)
         {
-            int newRam = (int)Math.Clamp(double.IsNaN(ram.Value) ? recRam : ram.Value, 256, 524288);
-            int newCpu = (int)Math.Clamp(double.IsNaN(cpu.Value) ? recCpu : cpu.Value, 1, host.Cpu);
-            Save(cfg with { Cap = new(newRam, newCpu, cfg.Cap.Disk) });
+            int newRam = Capacity.Whole(ram.Value);
+            int newCpu = Capacity.Whole(cpu.Value);
+            Save(cfg with { Cap = new(newRam, newCpu, Capacity.Whole(disk.Value)) });
             SettingsPageView.ShowStatus($"Resource limits saved ({newRam} MB, {newCpu} CPUs).", InfoBarSeverity.Success);
         }
     });
@@ -275,44 +389,18 @@ public sealed partial class MainWindow
     internal Task ConfigureTigerVnc() => RunSettingsAction(async () =>
     {
         var detected = DetectTigerVncExe();
-        bool hasWinget = File.Exists(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Microsoft", "WindowsApps", "winget.exe"));
-
-        var actions = new List<(string, Func<Task>)>();
-        if (hasWinget && string.IsNullOrEmpty(detected))
+        var actions = new List<(string, Func<Task>)>
         {
-            actions.Add(("Download & install TigerVNC via winget", async () =>
+            ("Install TigerVNC in HazeRun", async () =>
             {
-                var winget = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Microsoft", "WindowsApps", "winget.exe");
-                SettingsPageView.ShowStatus("Installing TigerVNC (TigerVNC.TigerVNC) via winget…", InfoBarSeverity.Informational);
-                await Tools.Run(winget, ["install", "--id", "TigerVNC.TigerVNC", "--exact", "--accept-package-agreements", "--accept-source-agreements"], Token, 300);
-                var found = DetectTigerVncExe();
-                if (!string.IsNullOrEmpty(found))
+                await InstallViaWinget("TigerVNC.TigerVNC", "TigerVNC viewer", () =>
                 {
-                    Save(S.Config with { Viewer = found });
-                    SettingsPageView.ShowStatus($"TigerVNC installed and configured ({found}).", InfoBarSeverity.Success);
-                }
-                else
-                {
-                    SettingsPageView.ShowStatus("TigerVNC installer finished. Select vncviewer.exe if installed in a custom path.", InfoBarSeverity.Warning);
-                }
-            }));
-        }
-
-        actions.Add(("Auto-detect TigerVNC", () =>
-        {
-            var found = DetectTigerVncExe();
-            if (!string.IsNullOrEmpty(found))
-            {
-                Save(S.Config with { Viewer = found });
-                SettingsPageView.ShowStatus($"TigerVNC detected at {found}.", InfoBarSeverity.Success);
-            }
-            else
-            {
-                SettingsPageView.ShowStatus("TigerVNC not found in Program Files, Scoop, Chocolatey, or PATH.", InfoBarSeverity.Warning);
-            }
-            return Task.CompletedTask;
-        }));
-
+                    var found = DetectTigerVncExe();
+                    if (!string.IsNullOrEmpty(found)) Save(S.Config with { Viewer = found });
+                    return Task.CompletedTask;
+                });
+            })
+        };
         actions.Add(("Choose vncviewer.exe…", async () =>
         {
             if (await Pick(".exe") is { } exe)
@@ -321,8 +409,6 @@ public sealed partial class MainWindow
                 SettingsPageView.ShowStatus("TigerVNC viewer updated.", InfoBarSeverity.Success);
             }
         }));
-
-        actions.Add(("Official download page", () => Now(() => Shell.Browser("https://tigervnc.org/"))));
 
         if (!string.IsNullOrEmpty(S.Config.Viewer))
         {
@@ -335,7 +421,7 @@ public sealed partial class MainWindow
         }
 
         var info = string.IsNullOrEmpty(detected)
-            ? "TigerVNC is not installed yet. Install it automatically via winget (~15 MB), auto-detect an existing copy, or choose vncviewer.exe."
+            ? "TigerVNC is not installed yet. Install it directly in HazeRun or choose vncviewer.exe."
             : $"Current TigerVNC viewer:\n{detected}";
 
         await Menu("TigerVNC viewer", info, actions.ToArray());
@@ -350,25 +436,44 @@ public sealed partial class MainWindow
         var defaultDir = Path.Combine(S.Config.Storage, "Tools");
         var defaultDest = Path.Combine(defaultDir, "hazerun.py");
 
+        async Task Export(string dest)
+        {
+            bool replace = File.Exists(dest);
+            if (replace && !await Confirm("Replace existing file?", dest, "Replace")) return;
+            Directory.CreateDirectory(Path.GetDirectoryName(dest)!);
+            if (replace)
+            {
+                var temp = dest + "." + Guid.NewGuid().ToString("N") + ".tmp";
+                try
+                {
+                    File.Copy(bundled, temp, overwrite: false);
+                    File.Move(temp, dest, overwrite: true);
+                }
+                catch
+                {
+                    try { if (File.Exists(temp)) File.Delete(temp); } catch { }
+                    throw;
+                }
+            }
+            else
+            {
+                await using var input = File.OpenRead(bundled);
+                await using var output = new FileStream(dest, FileMode.CreateNew, FileAccess.Write, FileShare.None);
+                await input.CopyToAsync(output, Token);
+            }
+            SettingsPageView.ShowStatus($"Saved to {dest}", InfoBarSeverity.Success);
+        }
+
         await Menu("Guest helper (hazerun.py)",
             "Save a writable copy of hazerun.py or copy it to your clipboard to run inside a trusted guest VM.",
-            ("Save to Tools folder & open", () =>
-            {
-                Directory.CreateDirectory(defaultDir);
-                File.Copy(bundled, defaultDest, overwrite: true);
-                Process.Start(Tools.Start(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "explorer.exe"),
-                    ["/select,", defaultDest]));
-                SettingsPageView.ShowStatus($"Saved hazerun.py to {defaultDest}.", InfoBarSeverity.Success);
-                return Task.CompletedTask;
-            }),
-            ("Save to custom folder…", async () =>
+            ("Save to Tools folder", () => Export(defaultDest)),
+            ("Save As…", async () =>
             {
                 if (await Pick() is not { } picked) return;
-                var dest = Path.Combine(picked, "hazerun.py");
-                File.Copy(bundled, dest, overwrite: true);
-                Process.Start(Tools.Start(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "explorer.exe"),
-                    ["/select,", dest]));
-                SettingsPageView.ShowStatus($"Saved hazerun.py to {dest}.", InfoBarSeverity.Success);
+                var name = new TextBox { Header = "File name", Text = "hazerun.py" };
+                if (await Dialog("Save As", name, "Save").ShowAsync() != ContentDialogResult.Primary) return;
+                if (!name.Text.EndsWith(".py", StringComparison.OrdinalIgnoreCase)) throw new IOException("Choose a Python (.py) filename.");
+                await Export(Tools.Child(picked, name.Text));
             }),
             ("Copy run command (python3 hazerun.py)", () =>
             {
@@ -406,8 +511,23 @@ public sealed partial class MainWindow
         await Tell("Catalog source coverage", summary);
     });
 
-    internal Task ShowDiagnostics() => RunSettingsAction(() =>
-        Tell("Diagnostics", S.Db.Get<string>("settings", "diagnostic") ?? "No recorded errors."));
+    internal Task ShowDiagnostics() => RunSettingsAction(async () =>
+    {
+        var v = Windows.ApplicationModel.Package.Current.Id.Version;
+        var report = $"HazeRun {typeof(App).Assembly.GetName().Version?.ToString(3)} · MSIX {v.Major}.{v.Minor}.{v.Build}.{v.Revision} · .NET {Environment.Version}\n" + Diagnostics.Report(S.Db.Root);
+        await Menu("Diagnostics", report,
+            ("Export this report…", async () =>
+            {
+                if (await Pick() is not { } folder) return;
+                await using var stream = new FileStream(Tools.Child(folder, $"HazeRun-{Guid.NewGuid():N}.txt"), FileMode.CreateNew);
+                await stream.WriteAsync(System.Text.Encoding.UTF8.GetBytes(report));
+            }),
+            ("Back up private library locally", async () =>
+            {
+                if (await Confirm("Back up library?", "Includes settings, searches and private pairing records. Disks and media are listed separately. Keep this backup private.", "Back up"))
+                    await Tell("Backup location", await Task.Run(S.Db.Backup));
+            }));
+    });
 
     internal Task ShowNotices() => RunSettingsAction(() =>
         Tell("Third-party notices", File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "Data", "NOTICES.md"))));
@@ -416,7 +536,7 @@ public sealed partial class MainWindow
     {
         if (await Confirm("Clear search history?", "Remove saved queries from this PC.", "Clear"))
         {
-            S.Db.Remove("settings", "recent");
+            S.Db.Remove("settings", "recent"); Search.ItemsSource = null;
             SettingsPageView.ShowStatus("Recent searches cleared.", InfoBarSeverity.Success);
         }
     });
@@ -429,269 +549,49 @@ public sealed partial class MainWindow
             throw new IOException("Could not open " + uri);
     });
 
-    internal sealed record OsEnvRecord(string Group, int DiskGb, string Folder, string ConfiguredUtc, string Status);
-
     internal Task StartOsEnvironmentSetup(string osGroup) => RunSettingsAction(async () =>
     {
-        var host = S.HostInfo;
+        if (osGroup == "macOS and iOS") { Go(RemoteItem); return; }
+        var provider = osGroup switch { "Windows" => "Hyper-V", "Android" => "SDK", _ => "QEMU" };
         var cfg = S.Config;
-        var detectedQemuForSetup = DetectQemuFolder();
-        bool qemuReady = !string.IsNullOrEmpty(detectedQemuForSetup);
-        bool androidReady = File.Exists(S.Android.Emulator);
-        var detectedVncForSetup = DetectTigerVncExe();
-        bool vncReady = !string.IsNullOrEmpty(detectedVncForSetup);
-        bool sshReady = File.Exists(Path.Combine(Environment.SystemDirectory, "OpenSSH", "ssh.exe"));
-        bool wslReady = File.Exists(Tools.SystemExe("wsl.exe"));
-
-        var (key, defaultGb, minGb, maxGb, baseDownloadMb, overheadGb, familyNav, componentsText, noteText) = osGroup switch
+        if (provider == "SDK" && !S.Android.HasTools)
         {
-            "Linux" => ("linux", 32, 8, 1024, qemuReady ? 0 : 190, 2, "Linux",
-                $"• Virtualization runtime: {(qemuReady ? "QEMU detected" : "Install QEMU via winget (~190 MB)")}\n" +
-                $"• Acceleration: {(host.Whpx ? "WHPX hardware acceleration ready" : "TCG software fallback")}\n" +
-                $"• Desktop apps: {(wslReady ? "WSL 2 available" : "Optional WSL 2 / WSLg")}\n" +
-                "• Environment folder for Linux disks & ISOs",
-                "After setup, pick any Linux distro in Operating Systems to download & install."),
-
-            "Windows" => ("windows", 64, 20, 1024, qemuReady ? 0 : 190, 3, "Windows",
-                $"• Virtualization runtime: {(qemuReady ? "QEMU detected" : "Install QEMU via winget (~190 MB)")}\n" +
-                $"• Acceleration: {(host.Whpx ? "WHPX ready" : "TCG fallback")}\n" +
-                "• Hyper-V check for Windows 11 (TPM 2.0 & Secure Boot)\n" +
-                "• Environment folder for Windows disks & licensed ISOs",
-                "Licensed Windows ISO media is required for Windows installations."),
-
-            "Android" => ("android", 16, 4, 256, androidReady ? 0 : 1600, 2, "Android",
-                $"• Android Emulator: {(androidReady ? "Detected" : "Android Studio / SDK required (~1.6 GB)")}\n" +
-                $"• SDK path: {cfg.Sdk}\n" +
-                "• Environment folder for AVD profiles & APKs",
-                "If Android SDK is missing, setup prepares the folder and lets you pick the SDK after installing Android Studio."),
-
-            "macOS and iOS" => ("apple", 64, 20, 1024, vncReady ? 0 : 15, 1, "macOS",
-                $"• OpenSSH client: {(sshReady ? "Detected" : "Install via Windows Optional Features")}\n" +
-                $"• TigerVNC viewer: {(vncReady ? "Detected" : "Install TigerVNC via winget (~15 MB)")}\n" +
-                "• Environment folder for remote Mac & Simulator profiles",
-                "macOS and iOS Simulator require a Mac you control with Remote Login and Xcode."),
-
-            _ => ("other", 20, 4, 1024, qemuReady ? 0 : 190, 2, "Other",
-                $"• Virtualization runtime: {(qemuReady ? "QEMU detected" : "Install QEMU via winget (~190 MB)")}\n" +
-                $"• Acceleration: {(host.Whpx ? "WHPX ready" : "TCG fallback")}\n" +
-                "• Environment folder for BSD, Haiku, Solaris, DOS & custom ISOs",
-                "Ready for any compatible x86/x64 ISO after setup finishes.")
-        };
-
-        var freeGb = Math.Max(0, host.FreeDisk / (1024.0 * 1024 * 1024));
-        var savedEnv = S.Db.Get<OsEnvRecord>("env", key);
-
-        var diskBox = new NumberBox
-        {
-            Value = savedEnv?.DiskGb > 0 ? Math.Clamp(savedEnv.DiskGb, minGb, maxGb) : defaultGb,
-            Minimum = minGb,
-            Maximum = maxGb,
-            SpinButtonPlacementMode = NumberBoxSpinButtonPlacementMode.Inline,
-            HorizontalAlignment = HorizontalAlignment.Stretch
-        };
-
-        var storagePathText = new TextBlock
-        {
-            Text = Path.Combine(cfg.Storage, "Environments", key),
-            FontSize = 12,
-            Opacity = 0.8,
-            TextWrapping = TextWrapping.Wrap
-        };
-
-        var downloadVal = new TextBlock { FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, FontSize = 13 };
-        var spaceVal = new TextBlock { FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, FontSize = 13 };
-        var timeVal = new TextBlock { FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, FontSize = 13 };
-        var diskWarn = new TextBlock { FontSize = 12, Foreground = Solid(Windows.UI.Color.FromArgb(255, 217, 119, 6)), TextWrapping = TextWrapping.Wrap, Visibility = Visibility.Collapsed };
-
-        void UpdateEstimates()
-        {
-            double selectedGb = double.IsNaN(diskBox.Value) ? defaultGb : diskBox.Value;
-            double totalGb = selectedGb + overheadGb;
-
-            // Runtime download + rough typical OS image estimate for transparency
-            int typicalImageMb = osGroup switch
-            {
-                "Linux" => 650,
-                "Windows" => 5200,
-                "Android" => 1400,
-                "macOS and iOS" => 0,
-                _ => 450
-            };
-            int runtimeMb = baseDownloadMb;
-            int totalEstMb = runtimeMb + typicalImageMb;
-
-            downloadVal.Text = totalEstMb == 0
-                ? "Minimal (remote Mac host)"
-                : runtimeMb > 0
-                    ? typicalImageMb > 0
-                        ? $"~{Size(runtimeMb * 1024L * 1024)} runtime + ~{Size(typicalImageMb * 1024L * 1024)} typical OS"
-                        : $"~{Size(runtimeMb * 1024L * 1024)} runtime"
-                    : $"Runtime ready · ~{Size(typicalImageMb * 1024L * 1024)} per OS image";
-
-            spaceVal.Text = $"{totalGb:0.#} GB reserved ({freeGb:0.#} GB free)";
-
-            // Realistic setup time estimate: runtime download at ~20 MB/s + disk/folder init
-            int seconds = (int)Math.Ceiling((runtimeMb / 20.0) + (runtimeMb > 0 ? 35 : 5));
-            timeVal.Text = seconds < 60 ? $"~{seconds} sec" : $"~{Math.Ceiling(seconds / 60.0):0} min";
-
-            bool lowSpace = totalGb > freeGb;
-            diskWarn.Text = lowSpace
-                ? $"Selected size ({totalGb:0.#} GB) exceeds available space ({freeGb:0.#} GB). Reduce size or change storage folder."
-                : string.Empty;
-            diskWarn.Visibility = lowSpace ? Visibility.Visible : Visibility.Collapsed;
+            await InstallAndroidSdkTools(installRuntimePackages: true);
+            return;
         }
-
-        diskBox.ValueChanged += (_, _) => UpdateEstimates();
-        UpdateEstimates();
-
-        var estGrid = new Grid { ColumnSpacing = 12, RowSpacing = 6 };
-        estGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(145) });
-        estGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-        estGrid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-        estGrid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-        estGrid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-
-        void AddEstRow(int r, string lbl, FrameworkElement val)
+        if (provider == "QEMU" && (S.HostInfo.Runtime == "" || S.HostInfo.Firmware == ""))
         {
-            var t = new TextBlock { Text = lbl, FontSize = 12.5, Opacity = 0.72, VerticalAlignment = VerticalAlignment.Center };
-            Grid.SetRow(t, r); Grid.SetColumn(t, 0); estGrid.Children.Add(t);
-            Grid.SetRow(val, r); Grid.SetColumn(val, 1); estGrid.Children.Add(val);
+            await ConfigureQemuRuntime();
+            return;
         }
-        AddEstRow(0, "Estimated download", downloadVal);
-        AddEstRow(1, "Total disk required", spaceVal);
-        AddEstRow(2, "Estimated setup time", timeVal);
-
-        var estCard = new Border
+        if (!await Confirm("Check " + provider, provider == "SDK" ? cfg.Sdk :
+            $"Machines · {cfg.Storage}\nImages · {S.Downloads}\nNo space is reserved. Limits remain unchanged.", "Check")) return;
+        void SaveState(SetupResult result) => S.Db.Save("provider", provider, result);
+        SaveState(new(SetupState.Configuring, "Checking prerequisites"));
+        try
         {
-            CornerRadius = new CornerRadius(8),
-            Padding = new Thickness(12, 10, 12, 10),
-            Background = (Microsoft.UI.Xaml.Media.Brush)Application.Current.Resources["LibraryAccentSoft"],
-            BorderBrush = (Microsoft.UI.Xaml.Media.Brush)Application.Current.Resources["LibraryAccentBorder"],
-            BorderThickness = new Thickness(1),
-            Child = estGrid
-        };
-
-        bool installMissingRuntime = true;
-        CheckBox? installCheck = null;
-        bool hasWinget = File.Exists(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Microsoft", "WindowsApps", "winget.exe"));
-        bool needsQemu = osGroup is "Linux" or "Windows" or "Other systems" && !qemuReady;
-        bool needsVnc = osGroup == "macOS and iOS" && !vncReady;
-
-        var sizeHeader = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6, VerticalAlignment = VerticalAlignment.Center };
-        sizeHeader.Children.Add(new TextBlock { Text = "Storage size (GB)", FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, VerticalAlignment = VerticalAlignment.Center });
-        var infoContent = new StackPanel { Spacing = 8, MaxWidth = 340 };
-        infoContent.Children.Add(new TextBlock { Text = "Components", FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, FontSize = 12.5 });
-        infoContent.Children.Add(new TextBlock { Text = componentsText, FontSize = 12, TextWrapping = TextWrapping.Wrap });
-        infoContent.Children.Add(new TextBlock { Text = "Environment folder", FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, FontSize = 12.5, Margin = new Thickness(0, 4, 0, 0) });
-        infoContent.Children.Add(storagePathText);
-        infoContent.Children.Add(new TextBlock { Text = noteText, FontSize = 12, Opacity = 0.78, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 4, 0, 0) });
-        var infoBtn = new Button
-        {
-            Style = (Style)Application.Current.Resources["SubtleButtonStyle"],
-            Padding = new Thickness(5),
-            CornerRadius = new CornerRadius(12),
-            VerticalAlignment = VerticalAlignment.Center,
-            Content = new FontIcon { Glyph = "\uE946", FontSize = 13, Opacity = 0.75 },
-            Flyout = new Flyout { Content = infoContent }
-        };
-        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(infoBtn, "Setup details");
-        sizeHeader.Children.Add(infoBtn);
-
-        var body = new StackPanel { Spacing = 14, MinWidth = 400 };
-        body.Children.Add(new StackPanel { Spacing = 6, Children = { sizeHeader, diskBox } });
-        body.Children.Add(estCard);
-        body.Children.Add(diskWarn);
-        if ((needsQemu || needsVnc) && hasWinget)
-        {
-            installCheck = new CheckBox
+            var result = Capabilities.Local(provider, S.HostInfo, S.Android.HasTools);
+            if (provider == "Hyper-V")
             {
-                Content = needsQemu ? "Automatically install QEMU via winget" : "Automatically install TigerVNC via winget",
-                IsChecked = true
-            };
-            body.Children.Add(installCheck);
-        }
-
-        var confirmDialog = Dialog($"Set up {osGroup}", body, "Start setup", "Cancel");
-        if (await confirmDialog.ShowAsync() != ContentDialogResult.Primary) return;
-
-        int chosenGb = (int)Math.Clamp(double.IsNaN(diskBox.Value) ? defaultGb : diskBox.Value, minGb, maxGb);
-        if (chosenGb + overheadGb > freeGb && freeGb > 0)
-            throw new IOException($"Not enough free space for {chosenGb + overheadGb} GB ({freeGb:0.#} GB available).");
-
-        installMissingRuntime = installCheck?.IsChecked == true;
-        SettingsPageView.ShowStatus($"Setting up {osGroup} environment…", InfoBarSeverity.Informational);
-
-        var envFolder = Path.Combine(cfg.Storage, "Environments", key);
-        Directory.CreateDirectory(envFolder);
-        Directory.CreateDirectory(Path.Combine(envFolder, "disks"));
-        Directory.CreateDirectory(Path.Combine(envFolder, "images"));
-
-        var notes = new List<string>();
-        notes.Add($"Created environment folder: {envFolder}");
-        notes.Add($"Allocated limit: {chosenGb} GB");
-
-        if (installMissingRuntime && hasWinget)
-        {
-            var wingetExe = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Microsoft", "WindowsApps", "winget.exe");
-            if (needsQemu)
-            {
-                SettingsPageView.ShowStatus("Installing QEMU via winget…", InfoBarSeverity.Informational);
-                try
-                {
-                    await Tools.Run(wingetExe, ["install", "--id", "SoftwareFreedomConservancy.QEMU", "--exact", "--accept-package-agreements", "--accept-source-agreements"], Token, 600);
-                    var defaultQemu = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "qemu");
-                    if (File.Exists(Path.Combine(defaultQemu, "qemu-system-x86_64.exe")))
-                    {
-                        Save(S.Config with { Runtime = defaultQemu });
-                        notes.Add("QEMU installed and configured.");
-                    }
-                    else notes.Add("QEMU installer finished. Restart HazeRun or select its folder if installed elsewhere.");
-                }
-                catch (Exception ex)
-                {
-                    notes.Add($"QEMU auto-install skipped/failed: {ex.Message}");
-                }
+                await Shell.ScriptRun("HyperV", ["-Action", "Check"], Token);
+                result = new(SetupState.Ready, "Hyper-V management is available. Media and guest requirements are checked separately.");
             }
-            else if (needsVnc)
+            if (provider == "QEMU" && result.State == SetupState.Ready)
             {
-                SettingsPageView.ShowStatus("Installing TigerVNC via winget…", InfoBarSeverity.Informational);
-                try
-                {
-                    await Tools.Run(wingetExe, ["install", "--id", "TigerVNC.TigerVNC", "--exact", "--accept-package-agreements", "--accept-source-agreements"], Token, 300);
-                    var vncExe = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "TigerVNC", "vncviewer.exe");
-                    if (File.Exists(vncExe))
-                    {
-                        Save(S.Config with { Viewer = vncExe });
-                        notes.Add("TigerVNC installed and configured.");
-                    }
-                    else notes.Add("TigerVNC installer finished. Select vncviewer.exe if needed.");
-                }
-                catch (Exception ex)
-                {
-                    notes.Add($"TigerVNC auto-install skipped/failed: {ex.Message}");
-                }
+                await Tools.Run(S.Machines.Engine, ["--version"], Token);
+                await Tools.Run(Path.Combine(cfg.Runtime, "qemu-img.exe"), ["--version"], Token);
+                Directory.CreateDirectory(cfg.Storage);
+                using var probe = new FileStream(Tools.Child(cfg.Storage, Guid.NewGuid().ToString("N")), FileMode.CreateNew, FileAccess.Write, FileShare.None, 1, FileOptions.DeleteOnClose);
             }
+            if (provider == "SDK" && result.State == SetupState.Ready) await S.Android.Devices(Token);
+            Token.ThrowIfCancellationRequested();
+            SaveState(result);
+            SettingsPageView.ShowStatus(provider + " · " + result.Reason, result.State == SetupState.Ready ? InfoBarSeverity.Success : InfoBarSeverity.Warning);
+            if (result.State != SetupState.Ready) return;
+            if (await Confirm(provider, result.Reason, "Browse releases")) Go(OsItem, "", osGroup == "Other systems" ? "Other" : osGroup);
         }
-
-        if (osGroup == "Android" && !androidReady)
-            notes.Add("Android SDK not detected yet. Install Android Studio / SDK tools, then select the SDK folder under App setup.");
-        if (osGroup == "Windows")
-            notes.Add("For Windows 11, enable Hyper-V (TPM 2.0 & Secure Boot) and supply licensed media.");
-        if (osGroup == "macOS and iOS")
-            notes.Add("Add your Mac under Remote Devices to connect over SSH + Screen Sharing.");
-
-        var updatedCap = new Limits(Math.Max(S.Config.Cap.Ram, host.FreeRam >= 6144 ? 4096 : 2048), Math.Max(S.Config.Cap.Cores, Math.Min(4, host.Cpu)), Math.Max(S.Config.Cap.Disk, chosenGb));
-        Save(S.Config with { Cap = updatedCap });
-
-        S.Db.Save("env", key, new OsEnvRecord(osGroup, chosenGb, envFolder, DateTime.UtcNow.ToString("u"), "Ready"));
-
-        SettingsPageView.ShowStatus($"{osGroup} environment setup complete.", InfoBarSeverity.Success);
-        var doneDialog = Dialog($"{osGroup} setup complete", Label(string.Join("\n", notes)), $"Browse {osGroup}", "Close");
-        if (await doneDialog.ShowAsync() == ContentDialogResult.Primary)
-        {
-            if (osGroup == "macOS and iOS") Go(RemoteItem);
-            else Go(OsItem, "", familyNav);
-        }
+        catch (OperationCanceledException) { SaveState(new(SetupState.Cancelled, "Check cancelled.")); throw; }
+        catch { SaveState(new(SetupState.Failed, "Check provider access and configuration.")); throw; }
     });
 
     internal void RemotePage()
@@ -704,18 +604,40 @@ public sealed partial class MainWindow
             if (await Dialog("Add remote Mac", Stack(host, user, Label("Verify the Mac host key in Windows OpenSSH first. Credentials stay in your SSH agent and viewer.")), "Save").ShowAsync() == ContentDialogResult.Primary)
             {
                 var mac = new RemoteMac(Guid.NewGuid().ToString("N"), host.Text.Trim(), user.Text.Trim());
+                mac.Validate();
                 S.Db.Save("mac", mac.Id, mac);
                 Draw();
             }
         });
-        ActionButton("Screen Sharing guide", () => Now(() => Shell.Browser("https://support.apple.com/guide/mac-help/turn-screen-sharing-on-or-off-mh11848/mac")));
-        ActionButton("Xcode requirements", () => Now(() => Shell.Browser("https://developer.apple.com/xcode/system-requirements")));
+        ActionButton("Install TigerVNC", async () =>
+        {
+            await InstallViaWinget("TigerVNC.TigerVNC", "TigerVNC viewer", () =>
+            {
+                var found = DetectTigerVncExe();
+                if (!string.IsNullOrEmpty(found)) Save(S.Config with { Viewer = found });
+                return Task.CompletedTask;
+            });
+        });
         foreach (var mac in S.Db.All<RemoteMac>("mac"))
             Row("\uE8AF", mac.Host, mac.User + " · SSH + Screen Sharing", "Connect", () => Menu(mac.Host,
                 "Test SSH and Screen Sharing before connecting. In Xcode install a Simulator runtime, choose a device and run a compatible build. App Store IPAs cannot be used as simulator builds.",
                 ("Test connection", async () => await Tell("Connection", await mac.Test(Token))),
                 ("Connect desktop", () => mac.Connect(S.Config.Viewer, Token)),
-                ("List simulator devices", async () => await Tell("Xcode Simulator", await mac.Simulators(Token))),
+                ("Choose simulator", async () =>
+                {
+                    var devices = await mac.Devices(Token);
+                    if (devices.Count == 0) throw new IOException("Install a simulator runtime on the Mac first.");
+                    var box = Choice("Simulator and runtime", devices.Select(d => $"{d.Name} · {d.Runtime} · {d.Id}").ToArray());
+                    if (await Dialog("Select simulator", box, "Save").ShowAsync() != ContentDialogResult.Primary) return;
+                    var chosen = devices[box.SelectedIndex];
+                    S.Db.Save("mac", mac.Id, mac with { Udid = chosen.Id, Runtime = chosen.Runtime });
+                    Draw();
+                }),
+                ("Mac applications", async () =>
+                {
+                    var apps = await mac.Apps(false, Token);
+                    await Menu(mac.Host, "Open on the remote Mac", apps.Select(a => (a.Name, (Func<Task>)(() => mac.Launch(a, Token)))).ToArray());
+                }),
                 ("Open Simulator", () => mac.Simulator(Token)),
                 ("Remove profile", async () => { if (await Confirm("Remove local profile?", mac.Host, "Remove")) { S.Db.Remove("mac", mac.Id); Draw(); } }
             )));

@@ -6,14 +6,21 @@ $env:ANDROID_USER_HOME=$folder
 $env:ANDROID_HOME=$Sdk
 $env:HAZERUN_SMOKE='1'
 $env:ANDROID_EMULATOR_HOME=$folder
+$listener=[Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback,0)
+$listener.Start()
+$env:ANDROID_ADB_SERVER_PORT=[string]$listener.LocalEndpoint.Port
+$listener.Stop()
+$env:ADB_SERVER_SOCKET="tcp:localhost:$env:ANDROID_ADB_SERVER_PORT"
 $image=Get-ChildItem "$Sdk\system-images" -Recurse -Filter system.img |
  Where-Object {$_.Directory.Name -eq 'x86_64'} | Select-Object -First 1
 if(!$image){throw 'Need installed Android x86_64 SDK image'}
 $relative=$image.Directory.FullName.Substring($Sdk.Length+1)
 $api=$image.Directory.Parent.Parent.Name
-$name="HazeRunTest"
+$name="HazeRunTest_"+[guid]::NewGuid().ToString('N')
+if(Get-Process -Name emulator,qemu-system-x86_64 -ErrorAction SilentlyContinue){throw 'Wait for other lab tests to finish.'}
+$env:HAZERUN_HOME=$folder
 $avd=Join-Path $env:ANDROID_AVD_HOME "$name.avd"
-New-Item -ItemType Directory -Path $avd -Force | Out-Null
+New-Item -ItemType Directory -Path $avd | Out-Null
 @"
 avd.ini.encoding=UTF-8
 path=$avd
@@ -62,5 +69,10 @@ if($WithApk){
     & "$java\java.exe" -jar "$tools\lib\apksigner.jar" sign --ks "$folder\test.p12" --ks-pass pass:android --out $env:HAZERUN_TEST_APK "$folder\unsigned.apk"
     if($LASTEXITCODE){throw 'Signing test fixture failed'}
 }
-dotnet run --project tests/HazeRun.Checks -c Release -- android $Sdk $name
-exit $LASTEXITCODE
+try {
+    dotnet run --project tests/HazeRun.Checks -c Release -- android $Sdk $name
+    $result=$LASTEXITCODE
+} finally {
+    & "$Sdk\platform-tools\adb.exe" -P $env:ANDROID_ADB_SERVER_PORT kill-server
+}
+exit $result

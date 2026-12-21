@@ -47,7 +47,17 @@
                         <Button x:Name="Back" Style="{StaticResource SubtleButtonStyle}" Padding="8" CornerRadius="6" AutomationProperties.Name="Back" VerticalAlignment="Center">
                             <FontIcon Glyph="&#xE72B;" FontSize="15" />
                         </Button>
-                        <TextBlock x:Name="Heading" Grid.Column="1" Style="{ThemeResource TitleLargeTextBlockStyle}" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" AutomationProperties.HeadingLevel="Level1" />
+                        <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                            <TextBlock x:Name="Heading" Style="{ThemeResource TitleLargeTextBlockStyle}" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" AutomationProperties.HeadingLevel="Level1" />
+                            <Button x:Name="SectionInfo" Style="{StaticResource SubtleButtonStyle}" Padding="6" CornerRadius="14" VerticalAlignment="Center" Visibility="Collapsed" AutomationProperties.Name="Page information">
+                                <FontIcon Glyph="&#xE946;" FontSize="14" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                                <Button.Flyout>
+                                    <Flyout>
+                                        <TextBlock x:Name="SectionInfoText" MaxWidth="340" TextWrapping="Wrap" FontSize="13" />
+                                    </Flyout>
+                                </Button.Flyout>
+                            </Button>
+                        </StackPanel>
                         <Button x:Name="Primary" Grid.Column="2" Style="{StaticResource AccentButtonStyle}" CornerRadius="6" VerticalAlignment="Center" />
                     </Grid>
                     <AutoSuggestBox Grid.Row="1" x:Name="Search" PlaceholderText="Search machines, apps and operating systems   (Ctrl+K)" QueryIcon="Find" AutomationProperties.Name="Search" />

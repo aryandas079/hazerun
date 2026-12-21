@@ -6,8 +6,13 @@ using System.Text.RegularExpressions;
 namespace HazeRun.Core;
 
 public record Media(string Url, long Bytes, string Sha256, string Evidence);
-public record MachineSetup(string ReleaseId, string Name, Limits Resources, bool Live, bool Nat, bool Tcg);
-public record Transfer(Media Image, string Path, string State, long Received = 0, double Speed = 0, string? Error = null, MachineSetup? Setup = null);
+public record MachineSetup(string ReleaseId, string Name, Limits Resources, bool Live, bool Nat, bool Tcg, string DraftId = "", string? Storage = null);
+public record Transfer(Media Image, string Path, string State, long Received = 0, double Speed = 0, string? Error = null, MachineSetup? Setup = null,
+    string? TransferId = null, int Owner = 0, long OwnerStart = 0, DateTime Heartbeat = default)
+{
+    public string Key => TransferId ?? Image.Sha256;
+    public bool Busy => State is "Connecting" or "Downloading" or "Verifying" && Machines.Alive(Owner, OwnerStart);
+}
 
 public static class Web
 {
@@ -31,11 +36,14 @@ public static class Web
 
 public sealed class Transfers(Library db, HttpClient client)
 {
+    public static string Id(Media image, string dir, MachineSetup? setup) => Convert.ToHexString(SHA256.HashData(
+        System.Text.Encoding.UTF8.GetBytes(Path.GetFullPath(Destination(image, dir)).ToUpperInvariant() + "|" + setup?.DraftId)));
     public static void Validate(Media image)
     {
         var uri = Web.Secure(image.Url);
         var evidence = Web.Secure(image.Evidence);
-        if (uri.Host is not ("dl-cdn.alpinelinux.org" or "releases.ubuntu.com" or "cdimage.ubuntu.com" or "cdimage.kali.org" or "kali.download" or "deb.parrot.sh")
+        if (uri.Host is not ("dl-cdn.alpinelinux.org" or "releases.ubuntu.com" or "cdimage.ubuntu.com" or "cdimage.kali.org" or "kali.download" or "deb.parrot.sh"
+                or "cdimage.debian.org" or "laotzu.ftp.acc.umu.se" or "geo.mirror.pkgbuild.com" or "mirrors.edge.kernel.org" or "dl.rockylinux.org" or "repo.almalinux.org" or "download.freebsd.org")
             || evidence.Host != uri.Host || !uri.AbsolutePath.EndsWith(".iso") || image.Sha256 == null || !Regex.IsMatch(image.Sha256, @"\A[a-fA-F0-9]{64}\z") ||
             image.Bytes is < 1 or > 34359738368) throw new InvalidDataException("Missing official size or checksum. Use manual import.");
     }
@@ -58,11 +66,21 @@ public sealed class Transfers(Library db, HttpClient client)
         Directory.CreateDirectory(dir);
         var part = Tools.Child(dir, Path.GetFileName(dest) + ".partial");
         using var held = File.Open(Tools.Child(dir, image.Sha256 + ".lock"), FileMode.OpenOrCreate, FileAccess.Write, FileShare.None);
+        var key = Id(image, dir, setup);
+        if (db.Get<Transfer>("download", image.Sha256) is { TransferId: null } legacy && legacy.Path == dest && legacy.Setup?.ReleaseId == setup?.ReleaseId)
+        {
+            db.Transaction(() =>
+            {
+                db.Save("download", key, legacy with { TransferId = key, Setup = setup });
+                db.Remove("download", image.Sha256);
+            });
+        }
+        using var owner = System.Diagnostics.Process.GetCurrentProcess();
         long total = 0;
         void Update(string state, double speed = 0, string? error = null)
         {
-            var t = new Transfer(image, dest, state, total, speed, error, setup);
-            db.Save("download", image.Sha256, t);
+            var t = new Transfer(image, dest, state, total, speed, error, setup, key, owner.Id, owner.StartTime.ToUniversalTime().Ticks, DateTime.UtcNow);
+            db.Save("download", key, t);
             progress?.Report(t);
         }
         try
@@ -70,10 +88,10 @@ public sealed class Transfers(Library db, HttpClient client)
             if (!File.Exists(dest))
             {
                 await using var f = File.Open(part, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.Read);
-                if (f.Length > image.Bytes || (f.Length == image.Bytes && db.Get<Transfer>("download", image.Sha256)?.State == "Failed"))
+                if (f.Length > image.Bytes || (f.Length == image.Bytes && db.Get<Transfer>("download", key)?.State == "Failed"))
                     f.SetLength(0);
                 total = f.Length;
-                if (new DriveInfo(Path.GetPathRoot(dest)!).AvailableFreeSpace < image.Bytes - total)
+                if (!Capacity.Fits(new DriveInfo(Path.GetPathRoot(dest)!).AvailableFreeSpace, image.Bytes - total))
                     throw new IOException("Insufficient space for the ISO.");
                 if (total < image.Bytes)
                 {
@@ -188,6 +206,7 @@ public sealed class Transfers(Library db, HttpClient client)
             }
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested) { Update("Paused"); throw; }
-        catch (Exception e) { Update("Failed", 0, e.Message); throw; }
+        catch (OperationCanceledException) { Update("Failed", 0, "Timed out. Resume to retry."); throw new TimeoutException("Download timed out. Resume to retry."); }
+        catch (Exception e) { Update("Failed", 0, Diagnostics.Message(e)); throw; }
     }
 }

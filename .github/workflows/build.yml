@@ -6,27 +6,37 @@ jobs:
   portable:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-dotnet@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9 # v4
         with:
-          dotnet-version: '8.0.x'
+          dotnet-version: '8.0.419'
       - run: dotnet run --project tests/HazeRun.Checks -c Release
       - run: python3 -B tests/guest.py
+      - run: python3 -B tests/recovery.py
   windows:
     runs-on: windows-latest
     strategy:
       matrix:
         arch: [x64, ARM64]
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-dotnet@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9 # v4
         with:
-          dotnet-version: '8.0.x'
-      - uses: microsoft/setup-msbuild@v2
+          dotnet-version: '8.0.419'
+      - uses: microsoft/setup-msbuild@6fb02220983dee41ce7ae257b6f4d8f9bf5ed4ce # v2
       - run: dotnet run --project tests/HazeRun.Checks -c Release
-      - run: msbuild HazeRun.sln /restore /p:Platform=${{ matrix.arch }} /p:Configuration=Release /p:GenerateAppxPackageOnBuild=true /p:AppxBundle=Never /p:AppxPackageSigningEnabled=false /p:UapAppxPackageBuildMode=SideloadOnly
-      - uses: actions/upload-artifact@v4
+      - run: python -B tests/guest.py
+      - run: python -B tests/recovery.py
+      - run: python -B tests/tls.py
+      - run: dotnet restore HazeRun.sln --locked-mode -p:Platform=${{ matrix.arch }} -p:NuGetAudit=true -p:NuGetAuditMode=all -warnaserror:NU1903,NU1904
+      - run: dotnet list src/HazeRun/HazeRun.csproj package --include-transitive --format json > components.json
+      - run: msbuild src/HazeRun/HazeRun.csproj /restore /p:RestoreLockedMode=true /p:Platform=${{ matrix.arch }} /p:Configuration=Release /p:GenerateAppxPackageOnBuild=true /p:AppxBundle=Never /p:AppxPackageSigningEnabled=false /p:UapAppxPackageBuildMode=SideloadOnly
+      - run: python -B tests/package.py ${{ matrix.arch }} > package-report.txt
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: HazeRun-${{ matrix.arch }}
-          path: src/HazeRun/AppPackages/**/*.msix
+          path: |
+            src/HazeRun/AppPackages/**/HazeRun_*.msix
+            package-report.txt
+            components.json
           if-no-files-found: error

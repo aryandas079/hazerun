@@ -63,6 +63,7 @@
             <!-- Status / Progress feedback -->
             <StackPanel Spacing="6">
                 <ProgressBar x:Name="BusyBar" IsIndeterminate="True" Visibility="Collapsed" />
+                <Button x:Name="CancelCurrent" Content="Cancel operation" Visibility="Collapsed" />
                 <InfoBar x:Name="StatusBanner" IsOpen="False" IsClosable="True" />
             </StackPanel>
 
@@ -186,7 +187,10 @@
                                 <TextBlock Text="This PC readiness" FontWeight="SemiBold" />
                                 <TextBlock x:Name="PcSummaryText" Style="{StaticResource SubtleDetail}" />
                             </StackPanel>
-                            <Button Grid.Column="1" Content="Run check" MinWidth="104" Click="PcCheck_Click" />
+                            <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                                <Button Content="Complete setup" Style="{StaticResource AccentButtonStyle}" Click="CompleteSetup_Click" />
+                                <Button Content="Run check" MinWidth="104" Click="PcCheck_Click" />
+                            </StackPanel>
                         </Grid>
                         <StackPanel x:Name="PcStatusChips" Orientation="Horizontal" Spacing="6" />
                     </StackPanel>

@@ -1,0 +1,9 @@
+<Project>
+  <PropertyGroup>
+    <Version>1.0.0</Version>
+    <HazeRunPackageVersion>1.0.6.0</HazeRunPackageVersion>
+    <PreviousPackageVersion>1.0.5.0</PreviousPackageVersion>
+    <RestorePackagesWithLockFile>true</RestorePackagesWithLockFile>
+    <NuGetLockFilePath Condition="'$(MSBuildProjectName)'=='HazeRun'">$(MSBuildProjectDirectory)\packages.$(Platform).lock.json</NuGetLockFilePath>
+  </PropertyGroup>
+</Project>

@@ -20,8 +20,9 @@ public sealed partial class MainWindow
     readonly Stack<(NavigationViewItem page, string query, string family)> history = new();
     NavigationViewItem page = null!;
     readonly List<LibraryRow> rows = [];
+    readonly System.Collections.ObjectModel.ObservableCollection<LibraryRow> displayed = [];
     Func<Task>? main;
-    bool navigating;
+    bool navigating, closing;
     string? machineState;
     static string Fingerprint(IEnumerable<Machine> machines) => string.Join("|", machines.Select(m => $"{m.Id}:{m.Pid}:{m.State}:{m.Error}"));
     static Visibility Vis(bool yes) => yes ? Visibility.Visible : Visibility.Collapsed;
@@ -35,17 +36,20 @@ public sealed partial class MainWindow
         Primary.Click += (_, _) => Run(main);
         Cancel.Click += (_, _) => operation?.Cancel();
         Back.Click += (_, _) => Previous();
-        Results.ItemClick += (_, e) => Run(((LibraryRow)e.ClickedItem).Invoke);
+        Results.ItemClick += (_, e) => Run(((LibraryRow)e.ClickedItem).Command);
         NavView.ItemInvoked += (_, e) => { if (e.InvokedItemContainer is NavigationViewItem target) Go(target); };
+        var debounce = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(175) };
+        debounce.Tick += (_, _) => { debounce.Stop(); if (!closing) Draw(); };
         Search.TextChanged += (_, e) =>
         {
             if (e.Reason != AutoSuggestionBoxTextChangeReason.UserInput || navigating) return;
             vm.Query = Search.Text;
             if (page == AppsItem && vm.Discover) vm.Found.Clear();
-            Draw();
+            debounce.Stop(); debounce.Start();
         };
         Search.QuerySubmitted += (_, e) =>
         {
+            debounce.Stop();
             vm.Query = e.QueryText; vm.Remember();
             if (page == AppsItem && vm.Discover) Run(FindApps); else Draw();
         };
@@ -68,24 +72,48 @@ public sealed partial class MainWindow
                     Draw();
                 }
             }
-            catch (IOException e) { Notice.Text = e.Message; }
+            catch (IOException e) { Notice.Text = Diagnostics.Message(e); }
         };
-        Closed += (_, _) => { refresh.Stop(); operation?.Cancel(); };
+        Closed += (_, _) => { closing = true; debounce.Stop(); RemoteMac.DisconnectAll(); refresh.Stop(); operation?.Cancel(); if (operation == null) S.Db.Dispose(); };
         RootGrid.Loaded += (_, _) => Run(async () =>
         {
-            await Task.Run(S.Load);
+            await Task.Run(S.Machines.Recover);
             refresh.Start();
+            try { await Task.Run(S.Load); }
+            catch (Exception ex)
+            {
+                Diagnostics.Record(S.Db.Root, ex);
+                Notice.Text = "Catalog unavailable. Use your own ISO or refresh sources in Settings.";
+            }
+            var notices = new List<string>();
+            if (S.Catalog.Errors.Count != 0) notices.Add(S.Catalog.Errors[0]);
+            if (S.Db.HasInvalidRows) notices.Add("Some library records could not be read. Originals retained. Check backups before editing.");
+            if (notices.Count != 0) Notice.Text = string.Join(" · ", notices);
             Draw();
             if (pin != null)
             {
-                var entry = S.Db.Get<AppEntry>("pin", pin) ?? throw new IOException("Shortcut no longer pinned. Pin an installed app again.");
-                if (await Confirm("Open with HazeRun", entry.Name + " on " + vm.Target(entry), "Open")) await vm.Open(entry, Token);
+                var entry = S.ResolvePin(pin);
+                if (await Confirm("Open with HazeRun", entry.Name + " on " + vm.Target(entry), "Open"))
+                {
+                    try { await vm.Open(entry, Token); }
+                    catch (IOException) { vm.Pending = entry; Go(AppsItem); throw; }
+                    if (entry.Source == "Guest") Notice.Text = "Launch requested. Confirm the app in the guest display.";
+                }
             }
         });
     }
-    async void Run(Func<Task>? action)
+    async void Run(Func<Task>? action) => await Execute(action);
+    internal void CancelOperation() => operation?.Cancel();
+    async Task Execute(Func<Task>? action, bool settings = false)
     {
-        if (operation != null || action == null) return;
+        if (action == null || closing) return;
+        if (operation != null)
+        {
+            Notice.Text = "An operation is in progress. Wait or cancel it before trying again.";
+            if (page == SettingsItem) SettingsPageView.ShowStatus(Notice.Text, InfoBarSeverity.Warning);
+            return;
+        }
+        SettingsPageView.SetBusy(true);
         operation = new();
         Notice.Text = "";
         Progress.IsIndeterminate = true;
@@ -100,16 +128,20 @@ public sealed partial class MainWindow
         catch (OperationCanceledException) { Notice.Text = "Operation interrupted. Check the target or resume in Downloads."; }
         catch (Exception ex)
         {
-            Notice.Text = ex.Message;
-            ToolTipService.SetToolTip(Notice, ex.Message);
-            S.Db.Save("settings", "diagnostic", DateTime.UtcNow.ToString("u") + " · " + page.Content + " · " + ex.GetType().Name);
+            Notice.Text = Diagnostics.Message(ex);
+            ToolTipService.SetToolTip(Notice, Notice.Text);
+            Diagnostics.Record(S.Db.Root, ex);
         }
         finally
         {
+            SettingsPageView.SetBusy(false);
+            if (page == SettingsItem && Notice.Text != "") SettingsPageView.ShowStatus(Notice.Text, InfoBarSeverity.Warning);
             operation.Dispose(); operation = null;
+            if (settings && !closing && page == SettingsItem) SettingsPageView.Refresh(this);
+            if (closing) S.Db.Dispose();
             Progress.Visibility = Cancel.Visibility = Visibility.Collapsed;
             Cancel.Content = "Cancel";
-            if (page == DownloadsItem) Draw();
+            if (!closing && page == DownloadsItem) Draw();
         }
     }
     void Previous()
@@ -125,7 +157,7 @@ public sealed partial class MainWindow
         if (target == SettingsItem) SettingsPageView.ResetScroll();
         navigating = true;
         NavView.SelectedItem = target;
-        NavView.IsPaneOpen = false;
+        NavView.IsPaneOpen = NavModePreference == "Expanded";
         vm.Query = Search.Text = query;
         vm.Family = family;
         navigating = false;
@@ -166,7 +198,26 @@ public sealed partial class MainWindow
                 ActionButton("Use my own image", () => Create(null));
                 ActionButton("Find apps", () => Now(() => Go(AppsItem)));
             }
-            else ActionButton("Refresh", () => Now(Draw));
+            else
+            {
+                ActionButton("Refresh", () => Now(Draw));
+                foreach (var saved in S.Db.All<Machine>("detached"))
+                    Row("\uE8B7", saved.Name, saved.Folder, "Reattach", async () =>
+                    {
+                        if (await Confirm("Reattach this disk?", saved.Disk, "Reattach"))
+                        { await S.Machines.Attach(saved.Id, Token); Draw(); }
+                    });
+                foreach (var pending in S.Db.All<Machine>("creating"))
+                    Row("\uE7BA", pending.Name, "Incomplete creation · " + pending.Folder, "Review",
+                        async () =>
+                        {
+                            if (await Confirm("Check interrupted disk?", pending.Folder + "\nInspect the standalone disk offline. An interrupted clone may be incomplete. A passing check makes it available for reattachment.", "Check"))
+                            {
+                                await S.Machines.RecoverCreation(pending.Id, Token);
+                                Draw();
+                            }
+                        });
+            }
             var machines = S.Machines.List();
             machineState = Fingerprint(machines);
             Section.Text = machines.Any(x => x.Active) ? $"{machines.Count(x => x.Active)} active QEMU sessions" : "Your library";
@@ -174,7 +225,7 @@ public sealed partial class MainWindow
                 Row("\uE7F4", m.Name, $"{m.State} · {m.Resources.Ram} MB · {m.Resources.Cores} CPUs · {(m.Tcg ? "TCG · slower" : "WHPX")}  {m.Error}",
                     m.Active ? "Manage" : "Start", () => MachineActions(m));
             foreach (var h in S.Db.All<HyperMachine>("hyper").Where(h => vm.Matches(h.Name)))
-                Row("\uE7F4", h.Name, "Windows 11 · Hyper-V generation 2", "Manage", () => HyperActions(h));
+                Row("\uE7F4", h.Name, "Windows 11 · Hyper-V · Last status · " + h.Status, "Manage", () => HyperActions(h));
             if (page == HomeItem)
             {
                 foreach (var pin in S.Db.All<AppEntry>("pin").Where(a => a.IsVirtualApp && vm.Matches(a.Name)))
@@ -223,16 +274,24 @@ public sealed partial class MainWindow
         if (page == DownloadsItem) Downloads();
         if (page == AppsItem) ApplicationsPage();
         if (page == RemoteItem) RemotePage();
-        Results.ItemsSource = rows.ToArray();
+        var hasInfo = !string.IsNullOrWhiteSpace(Section.Text);
+        SectionInfoText.Text = Section.Text;
+        SectionInfo.Visibility = Vis(hasInfo);
+        Section.Visibility = Visibility.Collapsed;
+        if (Results.ItemsSource == null) Results.ItemsSource = displayed;
+        // Reuse unchanged visuals but always dispatch the latest command and target.
+        int common = Math.Min(rows.Count, displayed.Count);
+        for (int i = 0; i < common; i++)
+        {
+            var a = displayed[i]; var b = rows[i];
+            if ((a.Icon, a.Title, a.Detail, a.Action, a.Platform) != (b.Icon, b.Title, b.Detail, b.Action, b.Platform))
+                displayed[i] = b;
+            else a.Command = b.Invoke;
+        }
+        while (displayed.Count > rows.Count) displayed.RemoveAt(displayed.Count - 1);
+        for (int i = common; i < rows.Count; i++) displayed.Add(rows[i]);
     }
-    void ReleaseRow(Release r) => Row("\uE774", r.Name, Summary(r), r.Route switch
-    {
-        "Mac" => "Download & install",
-        "SDK" => "Download & install",
-        "Details" => "Details",
-        "Hyper-V" => "Download & install",
-        _ => "Download & install"
-    }, () => Create(r), ResolveLogo(r));
+    void ReleaseRow(Release r) => Row("", r.Name, Summary(r), Capabilities.Resolve(r).Action, () => Create(r), ResolveLogo(r));
     static string? ResolveLogo(Release r)
     {
         var n = (r.Name + " " + r.Source).ToLowerInvariant();

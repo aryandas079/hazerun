@@ -1,4 +1,6 @@
-# HazeRun 1.0.0 validation record
+# Historical HazeRun 1.0.0 validation record
+
+For the revised application and unsigned 1.0.4.0 package, see [current validation](FIX-VALIDATION.md). Results below predate these changes.
 
 Windows x64 development run, December 21, 2026. The checkout retains the original WinUI shell, Mica, icons, MSIX identity and the existing 1.0.0 version correction. The tests used a separate library and disposable guests. No Windows features were enabled. No personal VM was used as a test target.
 

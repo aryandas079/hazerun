@@ -16,6 +16,10 @@ public static class Shell
 
 public sealed class Applications(Android android, Machines machines, Library db) : IInventory, ILaunch, IDiscover, IInstall
 {
+    sealed record IndexCache(DateTimeOffset Expires, List<AppEntry> Items);
+    static volatile IndexCache? cachedIndex;
+    static List<AppEntry> Filter(List<AppEntry> items, string query) => items.Where(a =>
+        (a.Name + " " + a.Id).Contains(query, StringComparison.OrdinalIgnoreCase)).Take(60).ToList();
     static string Winget => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Microsoft", "WindowsApps", "winget.exe");
     static string Wsl => Tools.SystemExe("wsl.exe");
     public static string Package(string value) => Regex.IsMatch(value, @"\A[A-Za-z0-9][\w.-]{0,200}\z") ? value : throw new InvalidDataException("Invalid package ID.");
@@ -40,9 +44,12 @@ public sealed class Applications(Android android, Machines machines, Library db)
         {
             string distro = target[4..];
             await Linux(distro, ["test", "-d", "/mnt/wslg"], ct);
-            var list = await Linux(distro, ["find", "/usr/share/applications", "-maxdepth", "1", "-name", "*.desktop", "-printf", "%f\n"], ct);
-            var apps = list.Split('\n', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries)
-                .Where(s => Regex.IsMatch(s, @"^[\w.-]+\.desktop$")).Select(s => new AppEntry("WSLg", s, s[..^8], target)).ToList();
+            if (!(await Distros(ct)).Contains(distro)) throw new IOException("Select a WSL 2 distribution.");
+            var helper = await File.ReadAllTextAsync(Path.Combine(AppContext.BaseDirectory, "Scripts", "hazerun.py"), ct);
+            var command = helper.Split("if __name__")[0] + "\nprint(json.dumps(inventory()))";
+            var list = await Tools.Run(Wsl, ["--distribution", Package(distro), "--exec", "python3", "-"], ct, input: command);
+            var apps = JsonSerializer.Deserialize<Dictionary<string, string>>(list)!
+                .Where(p => Regex.IsMatch(p.Key, @"^[\w.-]+\.desktop$")).Select(p => new AppEntry("WSLg", p.Key, p.Value, target)).ToList();
             try
             {
                 var flat = await Linux(distro, ["flatpak", "list", "--app", "--columns=application,name"], ct);
@@ -59,19 +66,22 @@ public sealed class Applications(Android android, Machines machines, Library db)
     async Task<List<AppEntry>> Guest(string id, string action, string package, CancellationToken ct)
     {
         var pair = db.Get<Pairing>("pair", id) ?? throw new IOException("Pair a guest helper first, or open the machine to use apps manually.");
+        if (pair.Certificate == null) throw new IOException("Update the helper and pair again.");
         var machine = machines.Get(id);
         if (!machine.Active) await machines.Start(id, ct);
         else if (machine.State == "Paused") await machines.Command(id, "cont", ct);
+        var operation = Guid.NewGuid().ToString("N");
         for (int i = 0; i < 60; i++)
         {
             try
             {
                 await pair.Request("ready", "", ct);
-                var list = await pair.Request(action, package, ct);
+                if (db.Get<Pairing>("pair", id) != pair) throw new IOException("Guest pairing changed.");
+                var list = await pair.Request(action, package, ct, operation);
                 if (action == "open") await machines.Command(id, "show", ct);
                 return list.Select(k => new AppEntry("Guest", k.Key, k.Value, "VM:" + id)).ToList();
             }
-            catch (Exception e) when ((e is HttpRequestException or TaskCanceledException) && !ct.IsCancellationRequested)
+            catch (Exception e) when ((e is System.Net.Sockets.SocketException or OperationCanceledException) && !ct.IsCancellationRequested)
             { await Task.Delay(2000, ct); }
         }
         throw new IOException("Sign in to the guest and start the paired helper, or open the machine manually.");
@@ -80,10 +90,6 @@ public sealed class Applications(Android android, Machines machines, Library db)
     {
         switch (app.Source)
         {
-            case "Start" when app.Target == "Windows":
-                if (!(await Inventory("Windows", ct)).Any(x => x.Id == app.Id)) throw new IOException("App missing from Start. Refresh installed apps.");
-                Process.Start(Tools.Start(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "explorer.exe"), [@"shell:AppsFolder\" + app.Id]));
-                break;
             case "Android": await android.Open(app, ct); break;
             case "Guest" when app.Target.StartsWith("VM:"): await Guest(app.Target[3..], "open", app.Id, ct); break;
             case "WSLg" or "Flatpak" when app.Target.StartsWith("WSL:"):
@@ -112,8 +118,16 @@ public sealed class Applications(Android android, Machines machines, Library db)
             var header = lines[row - 1];
             int id = header.IndexOf("Id", StringComparison.OrdinalIgnoreCase);
             if (id < 1) throw new IOException("Unrecognized WinGet table format. Use winget search manually.");
-            return lines.Skip(row + 1).Where(l => l.Length > id).Select(l => new AppEntry("WinGet", l[id..].Split(' ', StringSplitOptions.RemoveEmptyEntries).First(), l[..id].Trim(), "Windows"))
-                .Where(x => Regex.IsMatch(x.Id, @"^[\w.-]+\.[\w.-]+$")).ToList();
+            var matches = new List<AppEntry>();
+            foreach (var line in lines.Skip(row + 1).Where(l => !string.IsNullOrWhiteSpace(l)))
+            {
+                if (line.Length <= id || !char.IsWhiteSpace(line[id - 1])) continue;
+                var fields = line[id..].Split(' ', StringSplitOptions.RemoveEmptyEntries);
+                if (fields.Length < 2 || !Regex.IsMatch(fields[0], @"\A[\w.-]+\.[\w.-]+\z") || fields[1].Contains('…')) continue;
+                matches.Add(new("WinGet", fields[0], line[..id].Trim(), "Windows", Version: fields[1].Trim()));
+            }
+            if (matches.Count == 0) throw new IOException("WinGet returned no complete IDs. Review the results in Terminal.");
+            return matches;
         }
         if (source == "Flathub")
         {
@@ -123,6 +137,8 @@ public sealed class Applications(Android android, Machines machines, Library db)
         }
         if (source == "F-Droid")
         {
+            if (cachedIndex is { } cached && cached.Expires > DateTimeOffset.UtcNow)
+                return Filter(cached.Items, query);
             using var archive = await Web.Client.GetAsync("https://f-droid.org/repo/entry.jar", HttpCompletionOption.ResponseHeadersRead, ct);
             archive.EnsureSuccessStatusCode();
             await archive.Content.LoadIntoBufferAsync(1048576).WaitAsync(ct);
@@ -133,6 +149,7 @@ public sealed class Applications(Android android, Machines machines, Library db)
             var expected = manifest.RootElement.GetProperty("index");
             var timestamp = manifest.RootElement.GetProperty("timestamp").GetInt64();
             if (expected.GetProperty("name").GetString() != "/index-v2.json" ||
+                timestamp < DateTimeOffset.UtcNow.AddDays(-14).ToUnixTimeMilliseconds() ||
                 timestamp < db.Get<long>("settings", "fdroid-timestamp") ||
                 timestamp > DateTimeOffset.UtcNow.AddHours(24).ToUnixTimeMilliseconds())
                 throw new InvalidDataException("Unexpected F-Droid manifest. Check the system clock and refresh.");
@@ -152,11 +169,10 @@ public sealed class Applications(Android android, Machines machines, Library db)
             {
                 var meta = pkg.Value.GetProperty("metadata");
                 var label = meta.TryGetProperty("name", out var names) && names.TryGetProperty("en-US", out var en) ? en.GetString()! : pkg.Name;
-                if ((label + " " + pkg.Name).Contains(query, StringComparison.OrdinalIgnoreCase))
-                    found.Add(new(source, Package(pkg.Name), label, "Android", Link: "https://f-droid.org/packages/" + pkg.Name + "/"));
-                if (found.Count >= 60) break;
+                found.Add(new(source, Package(pkg.Name), label, "Android", Link: "https://f-droid.org/packages/" + pkg.Name + "/"));
             }
-            return found;
+            cachedIndex = new(DateTimeOffset.UtcNow.AddMinutes(30), found);
+            return Filter(found, query);
         }
         var region = RegionInfo.CurrentRegion.TwoLetterISORegionName;
         string entity = source == "macOS" ? "macSoftware" : "software";
@@ -168,7 +184,7 @@ public sealed class Applications(Android android, Machines machines, Library db)
     }
     public Task<string> Describe(AppEntry app, CancellationToken ct) => app.Source switch
     {
-        "WinGet" => Tools.Run(Winget, ["show", "--id", Package(app.Id), "--exact", "--source", "winget", "--disable-interactivity"], ct),
+        "WinGet" => Tools.Run(Winget, ["show", "--id", Package(app.Id), "--version", app.Version ?? throw new IOException("Refresh host search."), "--exact", "--source", "winget", "--disable-interactivity"], ct),
         "Flathub" => Linux(app.Target[4..], ["flatpak", "remote-info", "--user", "flathub", Package(app.Id)], ct),
         _ => Task.FromResult(app.Publisher)
     };
@@ -176,9 +192,6 @@ public sealed class Applications(Android android, Machines machines, Library db)
     {
         switch (app.Source)
         {
-            case "WinGet" when app.Target == "Windows":
-                await Tools.Run(Winget, ["install", "--id", Package(app.Id), "--exact", "--source", "winget", "--disable-interactivity"], ct, 1200);
-                break;
             case "Flathub" when app.Target.StartsWith("WSL:"):
                 await Linux(app.Target[4..], ["flatpak", "install", "--user", "--noninteractive", "flathub", Package(app.Id)], ct, 1200);
                 break;

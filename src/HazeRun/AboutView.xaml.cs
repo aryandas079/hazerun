@@ -12,7 +12,8 @@ public sealed partial class AboutView : UserControl
         InitializeComponent();
         var version = typeof(App).Assembly.GetName().Version?.ToString(3);
         AboutVersionText.Text = $"Version {version}";
-        BuildDetails.Text = $"Version {version}  ·  Windows {RuntimeInformation.ProcessArchitecture}";
+        var package = Windows.ApplicationModel.Package.Current.Id.Version;
+        BuildDetails.Text = $"Version {version} · MSIX {package.Major}.{package.Minor}.{package.Build}.{package.Revision} · Windows {RuntimeInformation.ProcessArchitecture}";
     }
 
     private void LayoutChanged(object sender, SizeChangedEventArgs e)
@@ -41,9 +42,9 @@ public sealed partial class AboutView : UserControl
         {
             if (await Launcher.LaunchUriAsync(uri)) return;
         }
-        catch (Exception ex)
+        catch (Exception)
         {
-            await Dialog("Unable to open link", ex.Message).ShowAsync();
+            await Dialog("Unable to open link", "Check your default browser and try again.").ShowAsync();
             return;
         }
         await Dialog("Unable to open link", uri.AbsoluteUri).ShowAsync();
@@ -53,7 +54,7 @@ public sealed partial class AboutView : UserControl
     {
         await Dialog("Privacy and security",
             "Your library, machine settings, pairings, pins and recent searches are stored in your Windows profile. Protect this folder and your VM disks. Clear recent searches in Settings.\n\n" +
-            "Discovery sends the search to your selected provider. Catalog refresh, downloads and remote connections contact their respective services. Start menu inventory stays on this PC.\n\n" +
+            "Discovery sends the search to your selected provider. Catalog refresh, downloads and remote connections contact their respective services. WinGet, Flathub and F-Droid use their online indexes. SSH contacts your selected Mac. Local backups persist until removed and can contain previous searches and private pairing data. Diagnostics export is optional.\n\n" +
             "Official images require matching SHA-256 checksums. Verify your own media separately. Guest app pairing enables a local forwarded port until you unpair.").ShowAsync();
     }
 

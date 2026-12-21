@@ -13,7 +13,6 @@
     <EnableMsixTooling>true</EnableMsixTooling>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
-    <Version>1.0.0</Version>
     <ApplicationIcon>Assets\AppIcon.ico</ApplicationIcon>
     <LangVersion>latest</LangVersion>
   </PropertyGroup>
@@ -48,4 +47,11 @@
     <PackageReference Include="Microsoft.WindowsAppSDK" Version="2.7.2" />
     <PackageReference Include="Microsoft.Windows.SDK.BuildTools" Version="10.0.26100.4654" />
   </ItemGroup>
+  <Target Name="CheckHazeRunVersion" BeforeTargets="PrepareForBuild">
+    <XmlPeek XmlInputPath="Package.appxmanifest" Query="/*[local-name()='Package']/*[local-name()='Identity']/@Version">
+      <Output TaskParameter="Result" PropertyName="ActualPackageVersion" />
+    </XmlPeek>
+    <Error Condition="'$(ActualPackageVersion)'!='$(HazeRunPackageVersion)' Or !$([MSBuild]::VersionGreaterThan('$(HazeRunPackageVersion)', '$(PreviousPackageVersion)'))"
+           Text="Advance the MSIX version in both the build policy and manifest." />
+  </Target>
 </Project>

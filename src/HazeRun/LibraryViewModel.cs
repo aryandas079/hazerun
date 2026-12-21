@@ -4,10 +4,20 @@ namespace HazeRun;
 
 public sealed record LibraryRow(string Icon, string Title, string Detail, string Action, Func<Task> Invoke, string? Platform = null)
 {
-    public Microsoft.UI.Xaml.Media.Imaging.SvgImageSource? Logo { get; } = Platform == null ? null :
-        new(new Uri($"ms-appx:///Assets/Platforms/{Platform}.svg"));
+    static readonly Dictionary<string, Microsoft.UI.Xaml.Media.Imaging.SvgImageSource> Logos = new();
+    public Func<Task> Command { get; set; } = Invoke;
+    public Microsoft.UI.Xaml.Media.Imaging.SvgImageSource? Logo
+    {
+        get
+        {
+            if (Platform is null or "Other") return null;
+            if (!Logos.TryGetValue(Platform, out var image))
+                Logos[Platform] = image = new(new Uri($"ms-appx:///Assets/Platforms/{Platform}.svg"));
+            return image;
+        }
+    }
     public bool HasLogo => Logo != null;
-    public string IconText { get; init; } = "";
+    public string IconText { get; init; } = Platform == "Other" ? "OS" : "";
     public string Description => $"{Title}, {Detail}, {Action}";
 }
 public sealed class LibraryViewModel(Session session)
@@ -23,18 +33,22 @@ public sealed class LibraryViewModel(Session session)
     public string Platform { get; set; } = "All";
     public AppEntry? Pending
     {
-        get => Session.Db.Get<AppEntry>("settings", "pending");
+        get => Session.Db.All<AppEntry>("pending").FirstOrDefault() ?? Session.Db.Get<AppEntry>("settings", "pending");
         set
         {
-            if (value == null) Session.Db.Remove("settings", "pending");
-            else Session.Db.Save("settings", "pending", value);
+            if (value != null) Session.Db.Save("pending", value.Key, value);
+            else if (Pending is { } item)
+            {
+                Session.Db.Remove("pending", item.Key);
+                if (Session.Db.Get<AppEntry>("settings", "pending") == item) Session.Db.Remove("settings", "pending");
+            }
         }
     }
     public IEnumerable<Release> Releases => Session.Catalog.Items
         .Where(r => (Family == "" || r.Family == Family) && r.Matches(Query))
-        .OrderByDescending(r => r.Image != null).ThenBy(r => r.Legacy).ThenBy(r => r.Name).ThenByDescending(r => r.Version);
+        .OrderByDescending(r => r.Image != null).ThenBy(r => r.Legacy).ThenBy(r => r.Name).ThenByDescending(r => Catalog.VersionKey(r.Version), StringComparer.OrdinalIgnoreCase);
     public IEnumerable<AppEntry> Apps => (Discover ? Found : Installed)
-        .Where(a => (Discover || (a.IsVirtualApp && Matches(a.Name + " " + a.Id))) && (!Launchable || a.IsVirtualApp))
+        .Where(a => (Discover || (a.IsVirtualApp && Matches(a.Name + " " + a.Id))) && (Discover || !Launchable || a.IsVirtualApp))
         .Where(a => Platform == "All" || Platform == (a.Source switch { "WinGet" or "Start" => "Windows", "Flathub" or "WSLg" or "Flatpak" => "Linux", "F-Droid" => "Android", "Mac" => "macOS", "Simulator" => "iOS", _ => a.Source }));
     public bool Matches(string value) => value.Contains(Query.Trim(), StringComparison.OrdinalIgnoreCase);
     public void Remember()
@@ -45,12 +59,13 @@ public sealed class LibraryViewModel(Session session)
     }
     public static string Size(long n) => n >= 1073741824 ? $"{n / 1073741824d:0.##} GB" : $"{n / 1048576d:0.#} MB";
     public static string Summary(Release os) => string.Join(" · ", new[]{os.Family,os.Version!=null&&!os.Name.Contains(os.Version)?os.Version:null,
-        os.Edition,os.Arch,os.Legacy?"End of support":null,os.Image!=null?Size(os.Image.Bytes):null}.Where(v => !string.IsNullOrWhiteSpace(v)));
+        os.Retired?"Historical":null,os.Edition,os.Arch ?? "Architecture unknown",os.Legacy?"End of support":null,os.Image!=null?Size(os.Image.Bytes):null}.Where(v => !string.IsNullOrWhiteSpace(v)));
     public string Target(AppEntry a) => a.Target.StartsWith("VM:") ? Session.Db.Get<Machine>("vm", a.Target[3..])?.Name ?? "Missing machine" :
-        a.Source is "Simulator" or "Mac" ? Session.Db.Get<RemoteMac>("mac", a.Target)?.Host ?? "Missing Mac" : a.Target;
+        a.Source is "Simulator" or "Mac" ? (Session.Db.Get<RemoteMac>("mac", a.Target)?.Host ?? "Missing Mac") + " · " + a.Image : a.Target;
     public async Task Open(AppEntry app, CancellationToken ct)
     {
-        if (app.Source is "Simulator" or "Mac")
+        if (!app.IsVirtualApp) throw new IOException("Select a virtual app.");
+        if (app.Source == "Simulator")
         {
             var mac = Session.Db.Get<RemoteMac>("mac", app.Target) ?? throw new IOException("Add this Mac again in Remote Devices.");
             await mac.Launch(app, ct);

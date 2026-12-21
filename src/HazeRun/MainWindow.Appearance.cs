@@ -84,6 +84,7 @@ public sealed partial class MainWindow
         RootGrid.ActualThemeChanged += (_, _) =>
         {
             UpdateTitleBarCaptionColors(RootGrid.ActualTheme);
+            if (BackdropPreference == "Solid") ApplyBackdrop("Solid", false);
             ApplyAccent();
             ApplyDensity(DensityPreference, persist: false);
             UpdateTitleBarLogo(RootGrid.ActualTheme == ElementTheme.Dark);

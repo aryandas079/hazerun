@@ -1,4 +1,5 @@
 using System.IO;
+using HazeRun.Core;
 using Microsoft.UI;
 using Microsoft.UI.Text;
 using Microsoft.UI.Xaml;
@@ -43,6 +44,7 @@ public sealed partial class SettingsView : UserControl
     public SettingsView()
     {
         InitializeComponent();
+        CancelCurrent.Click += (_, _) => _host?.CancelOperation();
         BuildCategoryBar();
         BuildWindowsQuickLinks();
     }
@@ -83,7 +85,7 @@ public sealed partial class SettingsView : UserControl
     }
 
     internal void SetBusy(bool busy) =>
-        BusyBar.Visibility = busy ? Visibility.Visible : Visibility.Collapsed;
+        CancelCurrent.Visibility = BusyBar.Visibility = busy ? Visibility.Visible : Visibility.Collapsed;
 
     internal void ResetScroll() => RootScroll.ChangeView(null, 0, null);
 
@@ -114,12 +116,11 @@ public sealed partial class SettingsView : UserControl
     private void UpdateCategoryChips()
     {
         if (_host == null) return;
-        bool dark = _host.IsDarkTheme;
         var accent = (Brush)Application.Current.Resources["LibraryAccent"];
         var accentFg = (Brush)Application.Current.Resources["LibraryAccentForeground"];
-        var unselectedBg = MainWindow.Solid(dark ? Windows.UI.Color.FromArgb(24, 255, 255, 255) : Windows.UI.Color.FromArgb(14, 0, 0, 0));
-        var unselectedFg = MainWindow.Solid(dark ? Windows.UI.Color.FromArgb(235, 255, 255, 255) : Windows.UI.Color.FromArgb(225, 0, 0, 0));
-        var unselectedBorder = MainWindow.Solid(dark ? Windows.UI.Color.FromArgb(40, 255, 255, 255) : Windows.UI.Color.FromArgb(28, 0, 0, 0));
+        var unselectedBg = (Brush)Application.Current.Resources["ControlFillColorDefaultBrush"];
+        var unselectedFg = (Brush)Application.Current.Resources["TextFillColorPrimaryBrush"];
+        var unselectedBorder = (Brush)Application.Current.Resources["ControlStrokeColorDefaultBrush"];
 
         foreach (var btn in CategoryBar.Children.OfType<Button>())
         {
@@ -213,6 +214,8 @@ public sealed partial class SettingsView : UserControl
                     SyncAppearanceUi();
                     UpdateCategoryChips();
                     BuildAppearanceControls();
+                    ApplyFilter();
+                    ((Button)AccentSwatches.Children[index]).Focus(FocusState.Keyboard);
                 };
                 AccentSwatches.Children.Add(btn);
             }
@@ -288,32 +291,36 @@ public sealed partial class SettingsView : UserControl
         if (_host == null) return;
         var cfg = _host.CurrentSession.Config;
         var hostInfo = _host.CurrentSession.HostInfo;
-        var detectedQemu = _host.DetectQemuFolder();
-        bool qemuReady = !string.IsNullOrEmpty(detectedQemu);
-        bool androidReady = File.Exists(_host.CurrentSession.Android.Emulator);
+        var detectedQemu = cfg.Runtime;
+        bool qemuReady = Capabilities.Local("QEMU", hostInfo, false).State == SetupState.Ready;
+        bool androidReady = _host.CurrentSession.Android.HasTools;
         bool biosReady = !string.IsNullOrEmpty(hostInfo.Firmware);
 
         PcSummaryText.Text = $"{hostInfo.Arch}  ·  {hostInfo.Cpu} CPUs  ·  {Size((long)hostInfo.FreeRam << 20)} RAM free  ·  {Size(hostInfo.FreeDisk)} disk free";
 
         PcStatusChips.Children.Clear();
         PcStatusChips.Children.Add(StatusChip(hostInfo.Whpx ? "WHPX Ready" : "TCG Fallback", hostInfo.Whpx));
-        PcStatusChips.Children.Add(StatusChip(qemuReady ? "QEMU Ready" : "QEMU Not Set", qemuReady));
-        PcStatusChips.Children.Add(StatusChip(androidReady ? "Android SDK Ready" : "Android SDK Not Set", androidReady));
+        PcStatusChips.Children.Add(StatusChip(qemuReady ? "QEMU files present" : "Check QEMU", qemuReady));
+        PcStatusChips.Children.Add(StatusChip(androidReady ? "Android tools present" : "Check Android SDK", androidReady));
         PcStatusChips.Children.Add(StatusChip(biosReady ? "BIOS Ready" : (qemuReady ? "BIOS Missing" : "BIOS Pending"), biosReady));
 
         SetupRows.Children.Clear();
 
         AddSettingRow(SetupRows, "\uE7F4", "QEMU runtime",
-            qemuReady ? detectedQemu : "Not detected yet. Click Configure to install via winget, auto-detect, or choose a folder.",
+            qemuReady ? detectedQemu : "Choose a folder containing QEMU, qemu-img and BIOS firmware.",
             PrimaryOrSecondary("Configure", () => _ = _host.ConfigureQemuRuntime()),
             "qemu runtime engine emulator whpx bios install detect");
+
+        AddSettingRow(SetupRows, "\uE211", "Android SDK", cfg.Sdk,
+            ActionStack(SubtleButton("Devices", () => _ = _host.ManageAndroidDevices()),
+                PrimaryOrSecondary("Choose folder", () => _ = _host.ChooseAndroidSdk())), "sdk emulator android avd");
 
         var storageActions = ActionStack(
             SubtleButton("Open", () => _ = _host.OpenStorageFolder()),
             PrimaryOrSecondary("Change", () => _ = _host.ChangeStorageFolder()));
         AddSettingRow(SetupRows, "\uE8B7", "Machine & image storage", cfg.Storage, storageActions, "storage disk folder images path");
 
-        AddSettingRow(SetupRows, "\uE945", "Resource limits", $"{cfg.Cap.Ram} MB combined RAM · {cfg.Cap.Cores} processors for QEMU sessions.",
+        AddSettingRow(SetupRows, "\uE945", "Resource limits", $"{cfg.Cap.Ram} MB combined RAM · {cfg.Cap.Cores} processors for QEMU sessions · {cfg.Cap.Disk} GB per new disk.",
             PrimaryOrSecondary("Edit", () => _ = _host.EditResourceLimits()), "resource limits ram cpu memory cores");
     }
 
@@ -322,23 +329,23 @@ public sealed partial class SettingsView : UserControl
         if (_host == null) return;
         OsRows.Children.Clear();
 
-        AddOsRow(OsRows, "Linux", "Linux", "Sets up QEMU / WSL 2 environment for Linux distros and desktop apps.",
+        AddOsRow(OsRows, "Linux", "Linux", "Check QEMU and storage. WSLg is separate.",
             SetupButton("Linux"),
             "linux ubuntu alpine debian fedora wsl wslg iso setup");
 
-        AddOsRow(OsRows, "Windows", "Windows", "Sets up QEMU / Hyper-V environment for Windows 11, 10, 8, 7, XP, and Server.",
+        AddOsRow(OsRows, "Windows", "Windows", "Check Hyper-V for Windows 11. Earlier releases use QEMU. Licensed media required.",
             SetupButton("Windows"),
             "windows 11 10 server hyper-v tpm secure boot setup");
 
-        AddOsRow(OsRows, "Android", "Android", "Sets up the Android Emulator environment and storage for virtual devices and APKs.",
+        AddOsRow(OsRows, "Android", "Android", "Check the SDK and manage emulator images.",
             SetupButton("Android"),
             "android emulator avd apk sdk setup");
 
-        AddOsRow(OsRows, "macOS", "macOS and iOS", "Sets up SSH + TigerVNC remote environment for macOS and iOS Simulator.",
+        AddOsRow(OsRows, "macOS", "macOS and iOS", "Connect to your Mac using SSH and Screen Sharing.",
             SetupButton("macOS and iOS"),
             "macos ios mac xcode simulator remote ssh setup");
 
-        AddOsRow(OsRows, "Other", "Other systems", "Sets up QEMU environment for BSD, Haiku, Solaris, DOS, and custom ISOs.",
+        AddOsRow(OsRows, "Other", "Other systems", "Check QEMU for custom x86 and x64 media.",
             SetupButton("Other systems"),
             "other custom iso x86 x64 bsd solaris haiku dos setup");
     }
@@ -362,9 +369,9 @@ public sealed partial class SettingsView : UserControl
         bool vncReady = !string.IsNullOrEmpty(detectedVnc);
         ConnectionRows.Children.Clear();
 
-        var vncBtn = PrimaryOrSecondary(vncReady ? "Configure" : "Download & install", () => _ = _host.ConfigureTigerVnc());
+        var vncBtn = PrimaryOrSecondary("Configure", () => _ = _host.ConfigureTigerVnc());
         AddSettingRow(ConnectionRows, "\uE8AF", "TigerVNC viewer",
-            vncReady ? $"Detected · {detectedVnc}" : "Install TigerVNC (~15 MB via winget) or select vncviewer.exe for encrypted SSH display tunnels.",
+            vncReady ? $"Detected · {detectedVnc}" : "Install TigerVNC in-app or select vncviewer.exe for encrypted SSH display tunnels.",
             vncBtn, "tigervnc vnc viewer ssh remote display install download");
 
         AddSettingRow(ConnectionRows, "\uE8A7", "Guest helper",
@@ -417,7 +424,7 @@ public sealed partial class SettingsView : UserControl
     private void AddOsRow(StackPanel container, string? platform, string title, string detail, FrameworkElement control, string keywords)
     {
         FrameworkElement badge;
-        if (platform != null)
+        if (platform is not (null or "Other"))
         {
             badge = new Border
             {
@@ -461,14 +468,13 @@ public sealed partial class SettingsView : UserControl
 
     private void AddRowCore(StackPanel container, FrameworkElement leading, string title, string detail, FrameworkElement control, string keywords)
     {
-        bool dark = _host?.IsDarkTheme ?? false;
         if (container.Children.Count > 0)
         {
             container.Children.Add(new Border
             {
                 Height = 1,
                 Margin = new Thickness(16, 0, 16, 0),
-                Background = MainWindow.Solid(dark ? Windows.UI.Color.FromArgb(28, 255, 255, 255) : Windows.UI.Color.FromArgb(20, 0, 0, 0)),
+                Background = (Brush)Application.Current.Resources["DividerStrokeColorDefaultBrush"],
                 Tag = "divider"
             });
         }
@@ -491,7 +497,7 @@ public sealed partial class SettingsView : UserControl
         {
             Text = title,
             FontWeight = FontWeights.SemiBold,
-            Foreground = MainWindow.Solid(dark ? Colors.White : Windows.UI.Color.FromArgb(230, 0, 0, 0)),
+            Foreground = (Brush)Application.Current.Resources["TextFillColorPrimaryBrush"],
             VerticalAlignment = VerticalAlignment.Center
         });
         if (!string.IsNullOrWhiteSpace(detail))
@@ -506,7 +512,7 @@ public sealed partial class SettingsView : UserControl
                 {
                     Glyph = "\uE946",
                     FontSize = 13,
-                    Foreground = MainWindow.Solid(dark ? Windows.UI.Color.FromArgb(170, 255, 255, 255) : Windows.UI.Color.FromArgb(145, 0, 0, 0))
+                    Foreground = (Brush)Application.Current.Resources["TextFillColorSecondaryBrush"]
                 },
                 Flyout = new Flyout
                 {
@@ -603,7 +609,6 @@ public sealed partial class SettingsView : UserControl
 
     private Border StatusChip(string text, bool ok)
     {
-        bool dark = _host?.IsDarkTheme ?? false;
         var dotColor = MainWindow.Solid(ok
             ? Windows.UI.Color.FromArgb(255, 34, 197, 94)
             : Windows.UI.Color.FromArgb(255, 245, 158, 11));
@@ -611,8 +616,8 @@ public sealed partial class SettingsView : UserControl
         {
             CornerRadius = new CornerRadius(12),
             Padding = new Thickness(10, 4, 10, 4),
-            Background = MainWindow.Solid(dark ? Windows.UI.Color.FromArgb(24, 255, 255, 255) : Windows.UI.Color.FromArgb(14, 0, 0, 0)),
-            BorderBrush = MainWindow.Solid(dark ? Windows.UI.Color.FromArgb(36, 255, 255, 255) : Windows.UI.Color.FromArgb(24, 0, 0, 0)),
+            Background = (Brush)Application.Current.Resources["ControlFillColorSecondaryBrush"],
+            BorderBrush = (Brush)Application.Current.Resources["ControlStrokeColorDefaultBrush"],
             BorderThickness = new Thickness(1),
             Child = new StackPanel
             {
@@ -626,7 +631,7 @@ public sealed partial class SettingsView : UserControl
                         Text = text,
                         FontSize = 11.5,
                         FontWeight = FontWeights.SemiBold,
-                        Foreground = MainWindow.Solid(dark ? Colors.White : Windows.UI.Color.FromArgb(225, 0, 0, 0)),
+                        Foreground = (Brush)Application.Current.Resources["TextFillColorPrimaryBrush"],
                         VerticalAlignment = VerticalAlignment.Center
                     }
                 }
@@ -678,7 +683,7 @@ public sealed partial class SettingsView : UserControl
 
     private void ThemeCard_Click(object sender, RoutedEventArgs e)
     {
-        if (_host == null || sender is not Button { Tag: string theme }) return;
+        if (_host == null || sender is not Button { Tag: string theme } button) return;
         _host.ApplyTheme(theme);
         SyncAppearanceUi();
         BuildAppearanceControls();
@@ -686,6 +691,8 @@ public sealed partial class SettingsView : UserControl
         BuildOsRows();
         BuildConnectionRows();
         BuildMaintenanceRows();
+        ApplyFilter();
+        button.Focus(FocusState.Keyboard);
     }
 
     private void ResetAppearance_Click(object sender, RoutedEventArgs e)
@@ -693,12 +700,18 @@ public sealed partial class SettingsView : UserControl
         if (_host == null) return;
         _host.ResetAppearance();
         BuildAppearanceControls();
+        ApplyFilter();
         ShowStatus("Appearance reset to defaults.", InfoBarSeverity.Informational);
     }
 
     private void PcCheck_Click(object sender, RoutedEventArgs e)
     {
         if (_host != null) _ = _host.RunSettingsAction(_host.ShowPcCheckDialog);
+    }
+
+    private void CompleteSetup_Click(object sender, RoutedEventArgs e)
+    {
+        if (_host != null) _ = _host.CompleteOneClickSetup();
     }
 
     private void CreateMachine_Click(object sender, RoutedEventArgs e)

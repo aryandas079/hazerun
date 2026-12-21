@@ -8,10 +8,12 @@ namespace HazeRun.Core;
 
 public record Machine(string Id, string Name, string Folder, string? Iso, Limits Resources, bool Nat, bool Tcg,
     string Profile = "Linux", int Pid = 0, long Started = 0, string State = "Stopped", string? Error = null, Media? Verified = null,
-    int DisplayPid = 0, long DisplayStarted = 0)
+    int DisplayPid = 0, long DisplayStarted = 0, string? ApprovedRoot = null, string? FileId = null, string? SessionId = null)
 {
+    [System.Text.Json.Serialization.JsonIgnore]
     public string Disk => Tools.Child(Folder, "disk.qcow2");
-    public string Pipe => "HazeRun-" + Id;
+    [System.Text.Json.Serialization.JsonIgnore]
+    public string Pipe => "HazeRun-" + Id + SessionId;
     [System.Text.Json.Serialization.JsonIgnore]
     public bool WorkerAlive => Pid > 0 && Machines.Alive(Pid, Started);
     [System.Text.Json.Serialization.JsonIgnore]
@@ -24,11 +26,13 @@ public sealed class Machines(Library db, string runtime, string storage, Limits 
     public string Engine => Path.Combine(runtime, "qemu-system-x86_64.exe");
     public List<Machine> List() => db.All<Machine>("vm").Select(m =>
     {
-        if (m.WorkerAlive || (m.Pid == 0 && m.DisplayPid == 0)) return m;
+        if (m.WorkerAlive) return m;
+        if (m.Pid == 0 && m.DisplayPid == 0 && m.State != "Starting") return m;
         if (m.Active) return m with { State = "Monitor unavailable", Error = "Shut down from the guest display before restarting." };
         return m with { Pid = 0, DisplayPid = 0, State = "Stopped", Error = m.Error ?? "Session ended. Check disk and runtime before restarting." };
     }).ToList();
-    public Machine Get(string id) => List().Single(m => m.Id == id);
+    public Machine Get(string id) => List().SingleOrDefault(m => m.Id == id)
+        ?? throw new IOException("Machine no longer available. Refresh the library.");
     public static bool Alive(int pid, long started)
     {
         try { using var p = Process.GetProcessById(pid); return !p.HasExited && p.StartTime.ToUniversalTime().Ticks == started; }
@@ -52,7 +56,110 @@ public sealed class Machines(Library db, string runtime, string storage, Limits 
         throw new InvalidDataException("No ISO 9660 or UDF signature. Check the selected image.");
     }
     static FileStream Lock(string root) => File.Open(Tools.Child(root, ".operation"), FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
-    void Check(Limits r, bool allocate = false) => Host.Probe(runtime, storage).Check(r, List().Where(x => x.Active).Select(x => x.Resources), limits, allocate);
+    void Check(Limits r, bool allocate = false, string? folder = null) => Host.Probe(runtime, folder ?? storage).Check(r, List().Where(x => x.Active).Select(x => x.Resources), limits, allocate);
+    [DllImport("kernel32", SetLastError = true)]
+    static extern bool GetFileInformationByHandle(Microsoft.Win32.SafeHandles.SafeFileHandle handle, [Out] uint[] info);
+
+    static string Identity(string path)
+    {
+        using var file = File.Open(path, FileMode.Open, FileAccess.Read, FileShare.None);
+        return Identity(file.SafeFileHandle);
+    }
+
+    static string Identity(Microsoft.Win32.SafeHandles.SafeFileHandle handle)
+    {
+        if (!OperatingSystem.IsWindows()) throw new PlatformNotSupportedException("Disk management requires Windows.");
+        var info = new uint[13];
+        if (!GetFileInformationByHandle(handle, info) || info[10] != 1 || (info[0] & (uint)FileAttributes.ReparsePoint) != 0)
+            throw new IOException("Cannot establish exclusive disk identity.");
+        return $"{info[7]:X8}-{info[11]:X8}{info[12]:X8}";
+    }
+
+    [DllImport("kernel32", CharSet = CharSet.Unicode, SetLastError = true)]
+    static extern Microsoft.Win32.SafeHandles.SafeFileHandle CreateFileW(string path, uint access, uint share,
+        IntPtr security, uint disposition, uint flags, IntPtr template);
+    [DllImport("kernel32", SetLastError = true)]
+    static extern bool SetFileInformationByHandle(Microsoft.Win32.SafeHandles.SafeFileHandle handle, int kind, ref int data, uint size);
+
+    static void DeleteOwned(Machine m)
+    {
+        // DELETE | FILE_READ_ATTRIBUTES, OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT.
+        // Verify and dispose the same object, even if its directory is renamed.
+        using var handle = CreateFileW(m.Disk, 0x10080, 0, 0, 3, 0x00200000, 0);
+        int delete = 1;
+        if (handle.IsInvalid || Identity(handle) != m.FileId || !SetFileInformationByHandle(handle, 4, ref delete, sizeof(int)))
+            throw new IOException("Could not remove the recognized disk. Files retained for review.");
+    }
+
+    static void Owned(Machine m)
+    {
+        if (m.ApprovedRoot == null || !Guid.TryParseExact(m.Id, "N", out _) ||
+            Tools.Child(m.ApprovedRoot, m.Id) != m.Folder || m.FileId == null || Identity(m.Disk) != m.FileId)
+            throw new IOException("Disk identity changed or unknown. Review the original disk before making changes.");
+    }
+    Machine Locked(Machine before)
+    {
+        var m = db.Get<Machine>("vm", before.Id);
+        if (m == null || m.Folder != before.Folder || m.Id != before.Id) throw new IOException("Machine changed. Refresh the library.");
+        if (m.Active) throw new IOException("Stop the VM first.");
+        return m;
+    }
+    void Forget(Machine m, bool retain)
+    {
+        db.Transaction(() =>
+        {
+            if (retain) db.Save("detached", m.Id, m);
+            foreach (var pin in db.All<AppEntry>("pin").Where(a => a.Target == "VM:" + m.Id))
+                db.Remove("pin", Session.PinId(pin));
+            db.Remove("pair", m.Id);
+            db.Remove("vm", m.Id);
+            db.Remove("deleting", m.Id);
+        });
+    }
+    public void Recover()
+    {
+        foreach (var m in db.All<Machine>("deleting"))
+        {
+            try
+            {
+                using var held = Lock(m.Folder);
+                if (db.Get<Machine>("deleting", m.Id) == null) continue;
+                if (!File.Exists(m.Disk) && Directory.Exists(m.Folder) && db.Get<Machine>("vm", m.Id) is { Active: false } current && current == m) Forget(m, false);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { Diagnostics.Record(db.Root, ex); }
+        }
+    }
+    public async Task RecoverCreation(string id, CancellationToken ct)
+    {
+        var pending = db.Get<Machine>("creating", id) ?? throw new IOException("Refresh the machine list.");
+        using var held = Lock(pending.Folder);
+        if (pending.ApprovedRoot == null || Tools.Child(pending.ApprovedRoot, id) != pending.Folder ||
+            db.Get<Machine>("creating", id) != pending || db.Get<Machine>("vm", id) != null)
+            throw new IOException("Machine registration changed. Refresh and try again.");
+        await Inspect(pending.Disk, ct);
+        await Tools.Run(ImageTool, ["check", "-f", "qcow2", pending.Disk], ct, 180);
+        var recovered = pending with { FileId = Identity(pending.Disk) };
+        db.Transaction(() =>
+        {
+            db.Save("detached", id, recovered);
+            db.Remove("creating", id);
+        });
+    }
+    public async Task Attach(string id, CancellationToken ct)
+    {
+        var m = db.Get<Machine>("detached", id) ?? throw new IOException("Refresh the library.");
+        using var held = Lock(m.Folder);
+        Owned(m);
+        await Inspect(m.Disk, ct);
+        db.Transaction(() =>
+        {
+            if (db.Get<Machine>("vm", id) != null || db.Get<Machine>("detached", id) != m ||
+                List().Any(x => x.FileId == m.FileId)) throw new IOException("Disk already attached or changed.");
+            db.Save("vm", id, m with { Pid = 0, DisplayPid = 0, State = "Stopped" });
+            db.Remove("detached", id);
+        });
+    }
+
     public async Task<Machine> Create(string name, string? iso, Limits resources, bool live, bool nat, bool tcg, CancellationToken ct, string profile = "Linux", Machine? clone = null, Media? verified = null)
     {
         if (iso != null) ValidateIso(iso);
@@ -62,16 +169,34 @@ public sealed class Machines(Library db, string runtime, string storage, Limits 
         if (!File.Exists(Engine)) throw new IOException("Choose the QEMU folder in Settings.");
         Check(resources, !live);
         string id = Guid.NewGuid().ToString("N");
-        var dir = Directory.CreateDirectory(Tools.Child(storage, id)).FullName;
-        var m = new Machine(id, name.Trim(), dir, iso, resources, nat, tcg, live ? "Live" : profile, Verified: verified);
+        var dir = Tools.Child(storage, id);
+        if (Directory.Exists(dir)) throw new IOException("Machine folder already exists.");
+        var m = new Machine(id, name.Trim(), dir, iso, resources, nat, tcg, live ? "Live" : profile, Verified: verified, ApprovedRoot: Path.GetFullPath(storage));
+        if (!live) db.Save("creating", id, m);
+        Directory.CreateDirectory(dir);
+        using var destination = Lock(dir);
+        if (File.Exists(m.Disk)) throw new IOException("Destination already exists.");
+        Check(resources, !live);
         if (clone != null)
         {
             using var held = Lock(clone.Folder);
+            clone = Locked(clone);
             await Offline(clone, ct);
             await Tools.Run(ImageTool, ["convert", "-f", "qcow2", "-O", "qcow2", clone.Disk, m.Disk], ct, 3600);
         }
         else if (!live) await Tools.Run(ImageTool, ["create", "-f", "qcow2", m.Disk, $"{resources.Disk}G"], ct);
-        db.Save("vm", m.Id, m);
+        if (!live)
+        {
+            await Inspect(m.Disk, ct);
+            m = m with { FileId = Identity(m.Disk) };
+            db.Save("detached", id, m);
+        }
+        db.Transaction(() =>
+        {
+            db.Save("vm", m.Id, m);
+            db.Remove("creating", id);
+            db.Remove("detached", id);
+        });
         return m;
     }
 
@@ -97,45 +222,48 @@ public sealed class Machines(Library db, string runtime, string storage, Limits 
     {
         if (Get(m.Id).Active) throw new InvalidOperationException("Shut down this machine first.");
         if (!File.Exists(m.Disk)) throw new IOException("This machine has no persistent disk.");
+        if (m.FileId != null) Owned(m);
         await Inspect(m.Disk, ct);
     }
     public async Task Snap(string id, bool restore, CancellationToken ct)
     {
         var m = Get(id);
         using var held = Lock(m.Folder);
+        m = Locked(m);
         await Offline(m, ct);
         var listing = await Tools.Run(ImageTool, ["snapshot", "-l", m.Disk], ct);
         if (!restore && listing.Contains("HazeRun")) throw new IOException("A snapshot already exists. Restore it or clone this disk to make a separate checkpoint.");
+        if (restore && !listing.Contains("HazeRun")) throw new IOException("No HazeRun snapshot exists.");
+        db.Save("checkpoint", id, restore ? "Restoring" : "Creating");
         await Tools.Run(ImageTool, ["snapshot", restore ? "-a" : "-c", "HazeRun", m.Disk], ct, 300);
+        await Inspect(m.Disk, ct);
+        db.Remove("checkpoint", id);
     }
     public void Change(string id, Limits r, bool eject, bool? tcg = null)
     {
         var m = Get(id);
         using var held = Lock(m.Folder);
-        if (Get(id).Active || eject && !File.Exists(m.Disk)) throw new IOException("Stop the VM first. Live machines need their ISO.");
-        Check(r);
+        m = Locked(m);
+        if (m.Active || eject && !File.Exists(m.Disk)) throw new IOException("Stop the VM first. Live machines need their ISO.");
+        Check(r, folder: m.Folder);
         db.Save("vm", id, m with { Resources = r with { Disk = m.Resources.Disk }, Iso = eject ? null : m.Iso, Tcg = tcg ?? m.Tcg });
     }
     public async Task Remove(string id, bool disk, CancellationToken ct)
     {
         var m = Get(id);
-        if (m.Active) throw new IOException("Stop the VM first.");
-        if (Directory.Exists(m.Folder))
+        using var held = Lock(m.Folder);
+        m = Locked(m);
+        if (disk)
         {
-            using var held = Lock(m.Folder);
-            if (Get(id).Active) throw new IOException("Stop the VM first.");
-            if (disk)
-            {
-                if (Path.GetFileName(m.Folder) != id || !Guid.TryParseExact(id, "N", out _) ||
-                    File.GetAttributes(m.Folder).HasFlag(FileAttributes.ReparsePoint) ||
-                    List().Any(x => x.Id != id && x.Disk.Equals(m.Disk, StringComparison.OrdinalIgnoreCase)))
-                    throw new IOException("Disk ownership is unclear. Remove only the entry.");
-                await Offline(m, ct);
-                File.Delete(m.Disk);
-            }
+            await Offline(m, ct);
+            if (List().Any(x => x.Id != id && (x.FileId == m.FileId || x.Disk.Equals(m.Disk, StringComparison.OrdinalIgnoreCase))))
+                throw new IOException("Disk is referenced by another machine.");
+            ct.ThrowIfCancellationRequested();
+            Owned(m);
+            db.Save("deleting", id, m);
+            DeleteOwned(m);
         }
-        db.Remove("pair", id);
-        db.Remove("vm", id);
+        Forget(m, !disk && m.FileId != null);
     }
     public static string[] Arguments(Machine m, bool whpx, int? pairPort = null)
     {
@@ -153,14 +281,21 @@ public sealed class Machines(Library db, string runtime, string storage, Limits 
         {
             var m = Get(id);
             using var held = Lock(m.Folder);
-            if (m.Active) throw new IOException("Already running.");
-            Check(m.Resources);
+            m = Locked(m);
+            Check(m.Resources, folder: m.Folder);
+            if (m.FileId != null) Owned(m);
             if (m.Iso != null) ValidateIso(m.Iso);
             if (m.Iso != null && m.Verified != null) await Transfers.Verify(m.Iso, m.Verified, ct);
             if (File.Exists(m.Disk)) await Inspect(m.Disk, ct);
             else if (m.Iso == null || m.Profile != "Live") throw new IOException("Machine disk missing. Restore the original disk first.");
             if (!File.Exists(Engine)) throw new IOException("Choose the QEMU folder in Settings.");
-            using var child = Process.Start(Tools.Start(Environment.ProcessPath!, ["--vm-worker", id]))!;
+            ct.ThrowIfCancellationRequested();
+            m = m with { SessionId = Guid.NewGuid().ToString("N"), State = "Starting", Pid = 0, DisplayPid = 0 };
+            db.Save("vm", id, m);
+            var launch = Tools.Start(Environment.ProcessPath!, ["--vm-worker", id]);
+            launch.Environment["HAZERUN_HOME"] = db.Root;
+            launch.Environment["HAZERUN_SESSION"] = m.SessionId;
+            using var child = Process.Start(launch)!;
             db.Save("vm", id, m with { Pid = child.Id, Started = child.StartTime.ToUniversalTime().Ticks, State = "Starting", Error = null });
         }
         for (int i = 0; i < 200; i++)
@@ -211,7 +346,7 @@ public sealed class Machines(Library db, string runtime, string storage, Limits 
     {
         for (int i = 0; i < 100 && Get(id).Pid != Environment.ProcessId; i++) await Task.Delay(100);
         var m = Get(id);
-        if (m.Pid != Environment.ProcessId) return;
+        if (m.Pid != Environment.ProcessId || m.SessionId != Environment.GetEnvironmentVariable("HAZERUN_SESSION")) return;
         string? error = null;
         Process? p = null;
         Task<string>? stderr = null;
@@ -220,11 +355,14 @@ public sealed class Machines(Library db, string runtime, string storage, Limits 
             var accel = await Tools.Run(Engine, ["-accel", "help"], default);
             bool whpx = !m.Tcg && Host.Hypervisor() && RuntimeInformation.OSArchitecture == Architecture.X64 && accel.Contains("whpx");
             if (!whpx && !m.Tcg) throw new IOException("WHPX unavailable. Select slower TCG in Edit resources.");
-            var info = Tools.Start(Engine, Arguments(m, whpx, db.Get<Pairing>("pair", id)?.Port));
+            using var media = m.Iso == null ? null : File.OpenRead(m.Iso);
+            if (m.Verified != null && m.Iso != null) await Transfers.Verify(m.Iso, m.Verified, default);
+            if (m.FileId != null) Owned(m);
+            var info = Tools.Start(Engine, Arguments(m, whpx, db.Get<Pairing>("pair", id) is { Certificate: not null } pair ? pair.Port : null));
             info.RedirectStandardInput = info.RedirectStandardOutput = info.RedirectStandardError = true;
             info.WorkingDirectory = runtime;
             p = Process.Start(info)!;
-            stderr = p.StandardError.ReadToEndAsync();
+            stderr = Tools.ReadBounded(p.StandardError);
             m = m with { DisplayPid = p.Id, DisplayStarted = p.StartTime.ToUniversalTime().Ticks };
             db.Save("vm", id, m);
             using var life = new CancellationTokenSource();
@@ -234,7 +372,15 @@ public sealed class Machines(Library db, string runtime, string storage, Limits 
             qmp.Event += name =>
             {
                 if (name is "SHUTDOWN" or "RESET" or "GUEST_PANICKED" or "BLOCK_IO_ERROR")
-                    db.Save("event", id, name);
+                {
+                    db.Save("event", id + "-" + Guid.NewGuid().ToString("N"), name);
+                    db.Save("last-event", id, name);
+                    if (name is "GUEST_PANICKED" or "BLOCK_IO_ERROR")
+                    {
+                        m = m with { Error = name };
+                        db.Save("vm", id, m);
+                    }
+                }
             };
             await qmp.Connect(life.Token);
             while (!p.HasExited)
@@ -278,10 +424,11 @@ public sealed class Machines(Library db, string runtime, string storage, Limits 
         }
         finally
         {
-            if (error != null && stderr != null && (await stderr).Trim() is { Length: > 0 } reason)
-                error = reason[..Math.Min(reason.Length, 420)];
+            var finalError = error != null
+                ? "QEMU exited unexpectedly. Check firmware, acceleration, disk and port availability."
+                : m.Error is "GUEST_PANICKED" or "BLOCK_IO_ERROR" ? m.Error : null;
             p?.Dispose();
-            db.Save("vm", id, m with { Pid = 0, Started = 0, DisplayPid = 0, DisplayStarted = 0, State = "Stopped", Error = error });
+            db.Save("vm", id, m with { Pid = 0, Started = 0, DisplayPid = 0, DisplayStarted = 0, State = "Stopped", Error = finalError });
         }
     }
 }

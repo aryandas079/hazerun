@@ -19,8 +19,7 @@ public record Host(string Arch, int FreeRam, int Cpu, long FreeDisk, bool Whpx, 
         var mem = new ulong[8]; mem[0] = 64;
         long free = OperatingSystem.IsWindows() && GlobalMemoryStatusEx(mem)
             ? (long)mem[2] : GC.GetGCMemoryInfo().TotalAvailableMemoryBytes;
-        var paths = new[] { folder, Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "qemu") }
-            .Concat((Environment.GetEnvironmentVariable("PATH") ?? "").Split(Path.PathSeparator));
+        var paths = new[] { folder };
         string runtime = paths.FirstOrDefault(p => Path.IsPathFullyQualified(p) && File.Exists(Path.Combine(p, "qemu-system-x86_64.exe")) &&
             File.Exists(Path.Combine(p, "qemu-img.exe"))) ?? "";
         string bios = runtime == "" ? "" : new[] { "share", "pc-bios", "share/qemu", "" }.Select(p => Path.Combine(runtime, p, "bios-256k.bin")).FirstOrDefault(File.Exists) ?? "";
@@ -31,11 +30,12 @@ public record Host(string Arch, int FreeRam, int Cpu, long FreeDisk, bool Whpx, 
     public Limits Suggest(Limits min) => new(Math.Max(min.Ram, Math.Min(4096, FreeRam / 3 / 256 * 256)), Math.Max(min.Cores, Math.Min(2, Cpu / 2)), min.Disk);
     public void Check(Limits request, IEnumerable<Limits> active, Limits cap, bool allocate)
     {
+        if (allocate && request.Disk > cap.Disk) throw new InvalidOperationException("Disk exceeds the per-machine limit in Settings.");
         if (request.Ram < 256 || request.Cores < 1 || request.Disk is < 1 or > 2048 ||
             request.Ram > FreeRam - 768 || request.Ram > cap.Ram - active.Sum(x => x.Ram) ||
             request.Cores > Math.Min(Cpu, cap.Cores) - active.Sum(x => x.Cores))
             throw new InvalidOperationException("Reduce memory or CPU, adjust limits, or stop another machine. Keep 768 MB free for Windows.");
-        if (FreeDisk < (allocate ? ((long)request.Disk << 30) : 512L << 20))
+        if (!Capacity.Fits(FreeDisk, allocate ? (long)request.Disk << 30 : 0))
             throw new IOException("Free space in your machine folder or choose another drive.");
     }
 }
@@ -58,32 +58,53 @@ public static class Tools
         info.RedirectStandardOutput = info.RedirectStandardError = info.RedirectStandardInput = true;
         if (cwd != null) info.WorkingDirectory = cwd;
         if (env != null) foreach (var kv in env) info.Environment[kv.Key] = kv.Value;
+        ct.ThrowIfCancellationRequested();
+        var mutating = args.Any(a => a is "snapshot" or "convert" or "create" or "install" or "Create" or "Snapshot" or "Start" or "Restart" or "Eject" or "Stop") ||
+            exe.EndsWith("cmd.exe", StringComparison.OrdinalIgnoreCase);
         using var proc = Process.Start(info)!;
-        using var reg = timeout.Token.Register(() => { try { if (!proc.HasExited) proc.Kill(true); } catch (InvalidOperationException) { } });
-        var output = proc.StandardOutput.ReadToEndAsync();
-        var error = proc.StandardError.ReadToEndAsync();
+        using var reg = timeout.Token.Register(() => { try { if (!mutating && !proc.HasExited) proc.Kill(true); } catch (Exception) { } });
+        var output = ReadBounded(proc.StandardOutput);
+        var error = ReadBounded(proc.StandardError);
         if (input != null) await proc.StandardInput.WriteLineAsync(input);
         proc.StandardInput.Close();
         await proc.WaitForExitAsync();
         ct.ThrowIfCancellationRequested();
         if (timeout.IsCancellationRequested) throw new TimeoutException($"{Path.GetFileName(exe)} timed out.");
         var result = await output;
-        var reason = (await error).Trim();
+        await error;
         if (proc.ExitCode != 0)
         {
-            if (reason == "") reason = result.Trim();
-            throw new IOException($"{Path.GetFileName(exe)} ({proc.ExitCode}) {reason[..Math.Min(420, reason.Length)]}");
+            throw new IOException($"{Path.GetFileName(exe)} failed (exit {proc.ExitCode}). Check permissions and provider setup.");
         }
         return result;
     }
+    internal static async Task<string> ReadBounded(StreamReader reader)
+    {
+        const int limit = 4 * 1024 * 1024;
+        var result = new System.Text.StringBuilder();
+        var buffer = new char[8192];
+        int count;
+        while ((count = await reader.ReadAsync(buffer).ConfigureAwait(false)) > 0)
+            result.Append(buffer, 0, Math.Min(count, limit - result.Length));
+        return result.ToString();
+    }
+
     public static string SystemExe(string name) => Path.Combine(Environment.SystemDirectory, name);
     public static string Child(string root, string leaf)
     {
         if (string.IsNullOrEmpty(leaf) || leaf is "." or ".." || leaf.IndexOfAny(['/', '\\', ':', '\0']) >= 0 || leaf.TrimEnd(' ', '.') != leaf)
             throw new InvalidDataException("Unsafe filename.");
         var path = Path.Combine(Path.GetFullPath(root), leaf);
-        if ((File.Exists(path) || Directory.Exists(path)) && File.GetAttributes(path).HasFlag(FileAttributes.ReparsePoint))
-            throw new IOException("Links are not supported here.");
+        for (string? current = path; current != null; current = Path.GetDirectoryName(current))
+        {
+            try
+            {
+                if (File.GetAttributes(current).HasFlag(FileAttributes.ReparsePoint))
+                    throw new IOException("Links are not supported here.");
+            }
+            catch (FileNotFoundException) { }
+            catch (DirectoryNotFoundException) { }
+        }
         return path;
     }
 }

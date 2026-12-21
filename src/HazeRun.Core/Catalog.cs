@@ -10,11 +10,13 @@ namespace HazeRun.Core;
 
 public record Release(string Id, string Family, string Name, string Source, string Url, string? Version = null, string? Arch = null,
     string? Edition = null, string? Aliases = null, string? Date = null, string? End = null, Limits? Minimum = null, Media? Image = null,
-    string? Checked = null)
+    string? Checked = null, bool Retired = false)
 {
     public bool Matches(string query) => query.Split(' ', StringSplitOptions.RemoveEmptyEntries)
         .All(q => $"{Name} {Family} {Aliases} {Version} {Arch} {Edition}".Contains(q, StringComparison.OrdinalIgnoreCase));
+    [System.Text.Json.Serialization.JsonIgnore]
     public bool Legacy => DateOnly.TryParse(End, out var date) && date < DateOnly.FromDateTime(DateTime.UtcNow);
+    [System.Text.Json.Serialization.JsonIgnore]
     public string Route => Family switch
     {
         "macOS" or "iOS" => "Mac",
@@ -48,7 +50,8 @@ public sealed class Catalog
                 throw new InvalidDataException("Invalid release record.");
             Web.Secure(r.Url);
             if (r.Image != null) Transfers.Validate(r.Image);
-            map.TryAdd(r.Id, r);
+            if (!map.TryAdd(r.Id, r) && (map[r.Id].Source != r.Source || map[r.Id].Image != r.Image))
+                throw new InvalidDataException("Conflicting release ID.");
         }
         return map.Values.ToList();
     }
@@ -64,6 +67,17 @@ public sealed class Catalog
         }).Concat(items.Where(r => r.Source != "Reviewed")));
     }
 
+    public static string VersionKey(string? version) => Regex.Replace(version ?? "", @"\d+", m => m.Value.PadLeft(12, '0'));
+
+    public static List<Release> Reconcile(IEnumerable<Release> previous, IEnumerable<Release> current, IEnumerable<string> successful)
+    {
+        var fresh = Merge(current);
+        var ids = fresh.Select(r => r.Id).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var ok = successful.ToHashSet(StringComparer.Ordinal);
+        return Merge(fresh.Concat(previous.Where(r => !ids.Contains(r.Id)).Select(r => ok.Contains(r.Source)
+            ? r with { Retired = true, Image = null } : r)));
+    }
+
     public async Task Refresh(string path, CancellationToken ct)
     {
         Errors.Clear();
@@ -72,28 +86,39 @@ public sealed class Catalog
         {
             ["Alpine"] = () => GetAlpine(ct),
             ["Ubuntu"] = () => GetImages(false, ct),
+            ["Ubuntu Flavours"] = () => GetUbuntuFlavours(ct),
+            ["Debian"] = () => GetDebian(ct),
+            ["Arch Linux"] = () => GetArch(ct),
+            ["Linux Mint"] = () => GetMint(ct),
+            ["Rocky Linux"] = () => GetRhelClone("Rocky Linux", "https://dl.rockylinux.org/pub/rocky/", "Rocky", ct),
+            ["AlmaLinux"] = () => GetRhelClone("AlmaLinux", "https://repo.almalinux.org/almalinux/", "AlmaLinux", ct),
+            ["FreeBSD"] = () => GetFreeBsd(ct),
             ["Kali"] = () => GetImages(true, ct),
             ["Parrot"] = () => GetParrot(ct),
             ["osinfo-db"] = () => ImportDb(ct),
             ["AOSP"] = () => History(false, ct),
             ["Apple"] = () => History(true, ct)
         };
+        var successful = new System.Collections.Concurrent.ConcurrentBag<string>();
         var changes = await Task.WhenAll(feeds.Select(async pair =>
         {
             try
             {
                 var rows = Merge(await pair.Value());
                 if (rows.Count == 0) throw new InvalidDataException("No supported records.");
+                if (rows.Any(r => r.Source != pair.Key || previous.Any(p => p.Id == r.Id && p.Source != pair.Key)))
+                    throw new InvalidDataException("Conflicting feed identity.");
+                successful.Add(pair.Key);
                 return rows.Select(r => r with { Checked = DateTime.UtcNow.ToString("yyyy-MM-dd") }).ToList();
             }
             catch (Exception ex) when (!ct.IsCancellationRequested)
             {
-                lock (Errors) Errors.Add(pair.Key + " — " + ex.Message);
-                return previous.Where(r => r.Source == pair.Key).ToList();
+                lock (Errors) Errors.Add(pair.Key + " unavailable · last known records retained (" + ex.GetType().Name + ")");
+                return new List<Release>();
             }
         }));
         ct.ThrowIfCancellationRequested();
-        var next = Merge(changes.SelectMany(r => r).Concat(previous));
+        var next = Reconcile(previous, changes.SelectMany(r => r), successful);
         var temp = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
         await File.WriteAllTextAsync(temp, JsonSerializer.Serialize(next, Options), ct);
         File.Move(temp, path, true);
@@ -109,7 +134,7 @@ public sealed class Catalog
         {
             ct.ThrowIfCancellationRequested();
             if (entry.Name.Split('/').Contains("..") || entry.Name.StartsWith('/') || entry.Name.Contains('\\') ||
-                entry.Length > 16000000 || (total += entry.Length) > 128000000) throw new InvalidDataException("Unsafe archive.");
+                entry.Length is < 0 or > 16000000 || (total += entry.Length) > 128000000) throw new InvalidDataException("Unsafe archive.");
             if (!entry.Name.StartsWith("osinfo-db-main/data/os/") || !entry.Name.EndsWith(".xml.in") || entry.DataStream == null) continue;
             using var reader = XmlReader.Create(entry.DataStream, new XmlReaderSettings { DtdProcessing = DtdProcessing.Prohibit, XmlResolver = null, MaxCharactersInDocument = 2000000 });
             var os = XDocument.Load(reader).Root?.Element("os");
@@ -186,11 +211,180 @@ public sealed class Catalog
         }));
         return results.SelectMany(r => r).ToList();
     }
+    static async Task<Media?> HeadMedia(string url, string sha256, string evidence, CancellationToken ct)
+    {
+        try
+        {
+            using var response = await Web.Client.SendAsync(new(HttpMethod.Head, Web.Secure(url)), HttpCompletionOption.ResponseHeadersRead, ct);
+            var length = response.Content.Headers.ContentLength;
+            return response.IsSuccessStatusCode && length is > 0 ? new Media(url, length.Value, sha256.ToLowerInvariant(), evidence) : null;
+        }
+        catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException && !ct.IsCancellationRequested)
+        {
+            return null;
+        }
+    }
+    static async Task<List<Release>> GetUbuntuFlavours(CancellationToken ct)
+    {
+        var flavours = new (string Slug, string Name)[]
+        {
+            ("kubuntu", "Kubuntu"), ("lubuntu", "Lubuntu"), ("xubuntu", "Xubuntu"),
+            ("ubuntu-mate", "Ubuntu MATE"), ("ubuntu-budgie", "Ubuntu Budgie"),
+            ("ubuntustudio", "Ubuntu Studio"), ("ubuntukylin", "Ubuntu Kylin"),
+            ("ubuntucinnamon", "Ubuntu Cinnamon"), ("ubuntu-unity", "Ubuntu Unity"),
+            ("edubuntu", "Edubuntu")
+        };
+        var all = await Task.WhenAll(flavours.Select(async f =>
+        {
+            var root = $"https://cdimage.ubuntu.com/{f.Slug}/releases/";
+            var dirs = Regex.Matches(await Web.Text(root, ct), "href=\"([0-9]{2}\\.[0-9]{2})/\"")
+                .Select(x => x.Groups[1].Value).Distinct().OrderDescending().Take(2).ToArray();
+            var rows = new List<Release>();
+            foreach (var ver in dirs)
+            {
+                var evidence = $"{root}{ver}/release/SHA256SUMS";
+                string data;
+                try { data = await Web.Text(evidence, ct); }
+                catch (HttpRequestException) { continue; }
+                var matches = Regex.Matches(data, @"(?m)^([a-f0-9]{64}) [* ](" + Regex.Escape(f.Slug) + @"-([\d.]+)-(desktop)-(amd64)\.iso)\r?$");
+                var latest = matches.Cast<Match>().OrderByDescending(m => VersionKey(m.Groups[3].Value)).FirstOrDefault();
+                if (latest == null) continue;
+                var url = $"{root}{ver}/release/{latest.Groups[2].Value}";
+                var media = await HeadMedia(url, latest.Groups[1].Value, evidence, ct);
+                if (media != null)
+                    rows.Add(new(latest.Groups[2].Value, "Linux", f.Name, "Ubuntu Flavours", root + ver + "/release/",
+                        latest.Groups[3].Value, "amd64", latest.Groups[4].Value, Image: media));
+            }
+            return rows;
+        }));
+        return all.SelectMany(r => r).ToList();
+    }
+    static async Task<List<Release>> GetDebian(CancellationToken ct)
+    {
+        const string dir = "https://laotzu.ftp.acc.umu.se/debian-cd/current/amd64/iso-cd/";
+        const string evidence = dir + "SHA256SUMS";
+        var data = await Web.Text(evidence, ct);
+        var rows = new List<Release>();
+        foreach (Match m in Regex.Matches(data, @"(?m)^([a-f0-9]{64}) [* ](debian-([\d.]+)-amd64-(netinst)\.iso)\r?$"))
+        {
+            var media = await HeadMedia(dir + m.Groups[2].Value, m.Groups[1].Value, evidence, ct);
+            if (media != null)
+                rows.Add(new(m.Groups[2].Value, "Linux", "Debian", "Debian", "https://www.debian.org/distrib/",
+                    m.Groups[3].Value, "amd64", "netinst", Image: media));
+        }
+        return rows;
+    }
+    static async Task<List<Release>> GetArch(CancellationToken ct)
+    {
+        const string dir = "https://geo.mirror.pkgbuild.com/iso/latest/";
+        const string evidence = dir + "sha256sums.txt";
+        var data = await Web.Text(evidence, ct);
+        var rows = new List<Release>();
+        foreach (Match m in Regex.Matches(data, @"(?m)^([a-f0-9]{64}) [* ](archlinux-([\d.]+)-(x86_64)\.iso)\r?$"))
+        {
+            var media = await HeadMedia(dir + m.Groups[2].Value, m.Groups[1].Value, evidence, ct);
+            if (media != null)
+                rows.Add(new(m.Groups[2].Value, "Linux", "Arch Linux", "Arch Linux", "https://archlinux.org/download/",
+                    m.Groups[3].Value, "x86_64", "live", Image: media));
+        }
+        return rows;
+    }
+    static async Task<List<Release>> GetMint(CancellationToken ct)
+    {
+        const string root = "https://mirrors.edge.kernel.org/linuxmint/stable/";
+        var ver = Regex.Matches(await Web.Text(root, ct), "href=\"(\\d+\\.\\d+(?:\\.\\d+)?)/\"")
+            .Select(x => x.Groups[1].Value).Distinct().OrderByDescending(VersionKey).FirstOrDefault();
+        if (ver == null) return [];
+        var dir = $"{root}{ver}/";
+        var evidence = dir + "sha256sum.txt";
+        var data = await Web.Text(evidence, ct);
+        var rows = new List<Release>();
+        foreach (Match m in Regex.Matches(data, @"(?m)^([a-f0-9]{64}) [* ](linuxmint-([\d.]+)-(cinnamon|mate|xfce)-64bit\.iso)\r?$"))
+        {
+            var media = await HeadMedia(dir + m.Groups[2].Value, m.Groups[1].Value, evidence, ct);
+            if (media != null)
+                rows.Add(new(m.Groups[2].Value, "Linux", "Linux Mint", "Linux Mint", "https://linuxmint.com/download.php",
+                    m.Groups[3].Value, "amd64", m.Groups[4].Value, Image: media));
+        }
+        return rows;
+    }
+    static async Task<List<Release>> GetRhelClone(string source, string root, string prefix, CancellationToken ct)
+    {
+        var rows = new List<Release>();
+        foreach (var major in new[] { "9", "10" })
+        {
+            var dir = $"{root}{major}/isos/x86_64/";
+            var evidence = dir + "CHECKSUM";
+            string data;
+            try { data = await Web.Text(evidence, ct); }
+            catch (HttpRequestException) { continue; }
+            foreach (Match m in Regex.Matches(data, @"(?m)^SHA256 \((" + Regex.Escape(prefix) + @"-(\d+(?:\.\d+)?)-x86_64-(boot|minimal)\.iso)\) = ([a-f0-9]{64})\r?$"))
+            {
+                var media = await HeadMedia(dir + m.Groups[1].Value, m.Groups[4].Value, evidence, ct);
+                if (media != null)
+                    rows.Add(new(m.Groups[1].Value, "Linux", source, source, root,
+                        m.Groups[2].Value, "x86_64", m.Groups[3].Value, Image: media));
+            }
+        }
+        return rows;
+    }
+    static async Task<List<Release>> GetFreeBsd(CancellationToken ct)
+    {
+        const string root = "https://download.freebsd.org/releases/amd64/amd64/ISO-IMAGES/";
+        var versions = Regex.Matches(await Web.Text(root, ct), "href=\"(\\d+\\.\\d+)/\"")
+            .Select(x => x.Groups[1].Value).Distinct().OrderByDescending(VersionKey).Take(2).ToArray();
+        var rows = new List<Release>();
+        foreach (var ver in versions)
+        {
+            var dir = $"{root}{ver}/";
+            var evidence = $"{dir}CHECKSUM.SHA256-FreeBSD-{ver}-RELEASE-amd64";
+            string data;
+            try { data = await Web.Text(evidence, ct); }
+            catch (HttpRequestException) { continue; }
+            foreach (Match m in Regex.Matches(data, @"(?m)^SHA256 \((FreeBSD-([\d.]+)-RELEASE-amd64-(disc1|bootonly)\.iso)\) = ([a-f0-9]{64})\r?$"))
+            {
+                var media = await HeadMedia(dir + m.Groups[1].Value, m.Groups[4].Value, evidence, ct);
+                if (media != null)
+                    rows.Add(new(m.Groups[1].Value, "Other", "FreeBSD", "FreeBSD", "https://www.freebsd.org/where/",
+                        m.Groups[2].Value, "amd64", m.Groups[3].Value, Image: media));
+            }
+        }
+        return rows;
+    }
     static async Task<List<Release>> GetParrot(CancellationToken ct)
     {
         var data = await Web.Text(Parrot, ct);
-        return Regex.Matches(data, "href=\"(\\d+\\.\\d+(?:\\.\\d+)?)/\"").Select(x => x.Groups[1].Value)
-            .Select(v => new Release("parrot:" + v, "Linux", "Parrot OS", "Parrot", Parrot + v + "/", v)).ToList();
+        var versions = Regex.Matches(data, "href=\"(\\d+\\.\\d+(?:\\.\\d+)?)/\"").Select(x => x.Groups[1].Value)
+            .Distinct().OrderByDescending(VersionKey).ToArray();
+        var rows = new List<Release>();
+        foreach (var v in versions.Take(1))
+        {
+            var dir = Parrot + v + "/";
+            var evidence = dir + "signed-hashes.txt";
+            try
+            {
+                var sums = await Web.Text(evidence, ct);
+                var header = Regex.Match(sums, @"(?m)^sha256\r?$");
+                if (header.Success)
+                {
+                    var section = sums[(header.Index + header.Length)..];
+                    var next = Regex.Match(section, @"(?m)^sha\d+\r?$");
+                    if (next.Success) section = section[..next.Index];
+                    foreach (Match m in Regex.Matches(section, @"(?m)^([a-f0-9]{64}) [* ](Parrot-(home|security)-([\d.]+)_amd64\.iso)\r?$"))
+                    {
+                        var media = await HeadMedia(dir + m.Groups[2].Value, m.Groups[1].Value, evidence, ct);
+                        if (media != null)
+                            rows.Add(new(m.Groups[2].Value, "Linux", "Parrot OS", "Parrot", dir,
+                                m.Groups[4].Value, "amd64", m.Groups[3].Value, Image: media));
+                    }
+                }
+            }
+            catch (HttpRequestException) { }
+        }
+        foreach (var v in versions)
+            if (!rows.Any(r => r.Version == v))
+                rows.Add(new("parrot:" + v, "Linux", "Parrot OS", "Parrot", Parrot + v + "/", v));
+        return rows;
     }
     static async Task<List<Release>> History(bool apple, CancellationToken ct)
     {
