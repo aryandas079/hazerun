@@ -6,8 +6,7 @@ using System.Text.RegularExpressions;
 
 namespace HazeRun.Core;
 
-public record SimulatorDevice(string Id, string Runtime, string Name);
-public record RemoteMac(string Id, string Host, string User, string? Udid = null, string? Runtime = null)
+public record RemoteMac(string Id, string Host, string User)
 {
     public void Validate() => _ = Address;
     static readonly System.Collections.Concurrent.ConcurrentDictionary<int, Process> Tunnels = new();
@@ -21,20 +20,6 @@ public record RemoteMac(string Id, string Host, string User, string? Udid = null
     public static void DisconnectAll()
     {
         foreach (var id in Tunnels.Keys) CloseTunnel(id);
-    }
-    public async Task<List<SimulatorDevice>> Devices(CancellationToken ct)
-    {
-        using var json = JsonDocument.Parse(await Ask("/usr/bin/xcrun simctl list devices available --json", ct));
-        return json.RootElement.GetProperty("devices").EnumerateObject().SelectMany(runtime =>
-            runtime.Value.EnumerateArray().Where(device => device.GetProperty("isAvailable").GetBoolean())
-                .Select(device => new SimulatorDevice(device.GetProperty("udid").GetString()!, runtime.Name,
-                    device.GetProperty("name").GetString()!))).Where(d => Guid.TryParseExact(d.Id, "D", out _)).ToList();
-    }
-    async Task Ready(CancellationToken ct)
-    {
-        if (Udid == null || !(await Devices(ct)).Any(d => d.Id == Udid && d.Runtime == Runtime))
-            throw new IOException("Select an available simulator and runtime in Remote Devices.");
-        await Ask("/usr/bin/xcrun simctl bootstatus " + Udid + " -b", ct);
     }
     static string Ssh => Tools.SystemExe(@"OpenSSH\ssh.exe");
     string Address => Regex.IsMatch(Host, @"\A[A-Za-z0-9][A-Za-z0-9.-]{0,252}\z") &&
@@ -73,27 +58,16 @@ public record RemoteMac(string Id, string Host, string User, string? Udid = null
         }
         catch { CloseTunnel(tunnelId); throw; }
     }
-    public async Task<List<AppEntry>> Apps(bool simulator, CancellationToken ct)
+    public async Task<List<AppEntry>> Apps(CancellationToken ct)
     {
-        if (simulator)
-        {
-            await Ready(ct);
-            var raw = await Ask($"/usr/bin/xcrun simctl listapps {Udid} | /usr/bin/plutil -convert json -o - -- -", ct);
-            using var doc = JsonDocument.Parse(raw);
-            return doc.RootElement.EnumerateObject().Select(p => new AppEntry("Simulator", p.Name, p.Name, Id, Image: Udid, Version: Runtime)).ToList();
-        }
         var listing = await Ask("for a in /Applications/*.app /System/Applications/*.app; do b=$(/usr/bin/defaults read \"$a/Contents/Info\" CFBundleIdentifier 2>/dev/null) && printf '%s\\t%s\\n' \"$b\" \"$a\"; done; true", ct);
         return listing.Split('\n').Select(l => l.Trim().Split('\t')).Where(a => a.Length == 2)
             .Select(a => new AppEntry("Mac", a[0], Path.GetFileNameWithoutExtension(a[1]), Id)).ToList();
     }
     public async Task Launch(AppEntry app, CancellationToken ct)
     {
-        bool sim = app.Source == "Simulator";
-        if (sim && (app.Image != Udid || app.Version != Runtime || Udid == null)) throw new IOException("Restore the pinned simulator selection or pin again.");
-        if (app.Target != Id || !(await Apps(sim, ct)).Any(x => x.Id == app.Id)) throw new IOException("App no longer available on the selected Mac or booted simulator.");
+        if (app.Target != Id || !(await Apps(ct)).Any(x => x.Id == app.Id)) throw new IOException("App no longer available on the selected Mac.");
         string bundle = Applications.Package(app.Id);
-        await Ask(sim ? $"/usr/bin/xcrun simctl launch {Udid} " + bundle : "/usr/bin/open -b " + bundle, ct);
+        await Ask("/usr/bin/open -b " + bundle, ct);
     }
-    public Task<string> Simulators(CancellationToken ct) => Ask("/usr/bin/xcrun simctl list devices available", ct);
-    public async Task Simulator(CancellationToken ct) { await Ready(ct); await Ask("/usr/bin/open -a Simulator --args -CurrentDeviceUDID " + Udid, ct); }
 }

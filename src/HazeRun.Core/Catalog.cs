@@ -19,7 +19,6 @@ public record Release(string Id, string Family, string Name, string Source, stri
     [System.Text.Json.Serialization.JsonIgnore]
     public string Route => Family switch
     {
-        "macOS" or "iOS" => "Mac",
         "Android" => "SDK",
         _ when Arch is not (null or "x86_64" or "amd64" or "i686" or "i386" or "x86" or "i486" or "i586") => "Details",
         "Windows" when Name.Contains("Windows 11", StringComparison.OrdinalIgnoreCase) => "Hyper-V",
@@ -35,7 +34,6 @@ public sealed class Catalog
     const string Kali = "https://cdimage.kali.org/current/";
     const string Parrot = "https://deb.parrot.sh/parrot/iso/";
     const string Android = "https://source.android.com/docs/setup/reference/build-numbers";
-    const string Apple = "https://support.apple.com/en-us/100100";
     static readonly JsonSerializerOptions Options = new() { DefaultIgnoreCondition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull };
     public List<Release> Items { get; private set; } = [];
     public List<string> Errors { get; } = [];
@@ -46,7 +44,7 @@ public sealed class Catalog
         foreach (var r in rows)
         {
             if (r == null || string.IsNullOrWhiteSpace(r.Id) || string.IsNullOrWhiteSpace(r.Name) || r.Name.Length > 240 || r.Id.Length > 400 ||
-                string.IsNullOrWhiteSpace(r.Source) || r.Family is not ("Windows" or "Linux" or "Android" or "Other" or "macOS" or "iOS"))
+                string.IsNullOrWhiteSpace(r.Source) || r.Family is not ("Windows" or "Linux" or "Android" or "Other"))
                 throw new InvalidDataException("Invalid release record.");
             Web.Secure(r.Url);
             if (r.Image != null) Transfers.Validate(r.Image);
@@ -96,8 +94,7 @@ public sealed class Catalog
             ["Kali"] = () => GetImages(true, ct),
             ["Parrot"] = () => GetParrot(ct),
             ["osinfo-db"] = () => ImportDb(ct),
-            ["AOSP"] = () => History(false, ct),
-            ["Apple"] = () => History(true, ct)
+            ["AOSP"] = () => History(ct)
         };
         var successful = new System.Collections.Concurrent.ConcurrentBag<string>();
         var changes = await Task.WhenAll(feeds.Select(async pair =>
@@ -140,7 +137,7 @@ public sealed class Catalog
             var os = XDocument.Load(reader).Root?.Element("os");
             if (os == null || os.Element("name") == null) continue;
             string? Get(string k) => os.Element(k)?.Value;
-            var family = Get("family") switch { "linux" => "Linux", "winnt" or "win9x" or "win16" => "Windows", "darwin" => "macOS", _ => "Other" };
+            var family = Get("family") switch { "linux" => "Linux", "winnt" or "win9x" or "win16" => "Windows", _ => "Other" };
             if (Get("distro")?.Contains("android") == true) family = "Android";
             var min = os.Descendants("minimum").FirstOrDefault();
             Limits? l = null;
@@ -386,18 +383,16 @@ public sealed class Catalog
                 rows.Add(new("parrot:" + v, "Linux", "Parrot OS", "Parrot", Parrot + v + "/", v));
         return rows;
     }
-    static async Task<List<Release>> History(bool apple, CancellationToken ct)
+    static async Task<List<Release>> History(CancellationToken ct)
     {
-        var data = await Web.Text(apple ? Apple : Android, ct);
+        var data = await Web.Text(Android, ct);
         List<Release> rows = [];
         foreach (Match row in Regex.Matches(data, "<tr[^>]*>(.*?)</tr>", RegexOptions.Singleline))
         {
             var cells = Regex.Matches(row.Value, "<td[^>]*>(.*?)</td>", RegexOptions.Singleline).Select(x => WebUtility.HtmlDecode(Regex.Replace(x.Groups[1].Value, "<[^>]*>", "")).Trim()).ToArray();
             if (cells.Length < 3) continue;
-            if (!apple && cells[2].StartsWith("API level "))
+            if (cells[2].StartsWith("API level "))
                 rows.Add(new("android:" + cells[2] + ":" + cells[1], "Android", "Android " + cells[1], "AOSP", Android, cells[1], Edition: cells[2], Aliases: cells[0]));
-            if (apple && Regex.Match(cells[0], @"^(iOS|macOS) ([\w ]*?[\d.]+(?: \([a-z]\))?)\b") is { Success: true } m)
-                rows.Add(new("apple:" + m.Value, m.Groups[1].Value, m.Value, "Apple", Apple, m.Groups[2].Value, Date: cells[^1]));
         }
         return rows;
     }

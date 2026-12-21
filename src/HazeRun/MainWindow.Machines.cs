@@ -75,11 +75,6 @@ public sealed partial class MainWindow
             $"\n{os.Source} · {os.Date ?? "Release date unknown"} · {(os.Checked == null ? "Reviewed link" : "Checked " + os.Checked)}";
         var decision = os == null ? null : Capabilities.Resolve(os);
         if (decision != null) meta += "\n" + decision.Reason;
-        if (decision?.Target == "Mac")
-        {
-            await ConnectAppleInApp(header, meta);
-            return;
-        }
         if (os != null && decision?.Target is "SDK" or "Guide")
         {
             if (decision.Target == "Guide")
@@ -283,35 +278,6 @@ public sealed partial class MainWindow
         var pending = S.Db.Get<string>("checkpoint", id) == null ? "" : "\nCheckpoint interrupted. Inspect the disk offline before continuing.";
         try { await Menu(m.Name, $"{m.State} · {m.Profile}\n{m.Folder}\n{m.Iso ?? "Disk boot"}\n{m.Error}{pending}", cmds.ToArray()); }
         finally { Draw(); }
-    }
-
-    async Task ConnectAppleInApp(string header, string meta)
-    {
-        var actions = new List<(string, Func<Task>)>();
-        foreach (var mac in S.Db.All<RemoteMac>("mac"))
-            actions.Add(($"Use {mac.Host} ({mac.User})", () => Now(() => Go(RemoteItem))));
-        actions.Add(("Add remote Mac", async () =>
-        {
-            var host = new TextBox { Header = "Mac hostname", PlaceholderText = "studio.local" };
-            var user = new TextBox { Header = "Mac username" };
-            if (await Dialog("Add remote Mac", Stack(host, user, Label("Verify the Mac host key in Windows OpenSSH first. Credentials stay in your SSH agent and viewer.")), "Save").ShowAsync() != ContentDialogResult.Primary) return;
-            var mac = new RemoteMac(Guid.NewGuid().ToString("N"), host.Text.Trim(), user.Text.Trim());
-            mac.Validate();
-            S.Db.Save("mac", mac.Id, mac);
-            Go(RemoteItem);
-        }));
-        if (DetectTigerVncExe() == "")
-            actions.Add(("Install TigerVNC in HazeRun", async () =>
-            {
-                await InstallViaWinget("TigerVNC.TigerVNC", "TigerVNC viewer", () =>
-                {
-                    var found = DetectTigerVncExe();
-                    if (!string.IsNullOrEmpty(found)) Save(S.Config with { Viewer = found });
-                    return Task.CompletedTask;
-                });
-            }));
-        actions.Add(("Open Remote Devices", () => Now(() => Go(RemoteItem))));
-        await Menu(header, meta + "\nApple licensing and Xcode require a Mac you control. Set up and connect directly inside HazeRun using SSH and Screen Sharing.", actions.ToArray());
     }
 
     async Task InstallAndroidRelease(Release os, string meta)

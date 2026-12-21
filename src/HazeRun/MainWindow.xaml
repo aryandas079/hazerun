@@ -25,11 +25,6 @@
                     </NavigationViewItem.Icon>
                 </NavigationViewItem>
                 <NavigationViewItem x:Name="DownloadsItem" Content="Downloads" Icon="Download" />
-                <NavigationViewItem x:Name="RemoteItem" Content="Remote Devices">
-                    <NavigationViewItem.Icon>
-                        <FontIcon Glyph="&#xE8AF;" />
-                    </NavigationViewItem.Icon>
-                </NavigationViewItem>
             </NavigationView.MenuItems>
             <NavigationView.FooterMenuItems>
                 <NavigationViewItem x:Name="SettingsItem" Content="Settings" Icon="Setting" />

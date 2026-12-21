@@ -341,10 +341,6 @@ public sealed partial class SettingsView : UserControl
             SetupButton("Android"),
             "android emulator avd apk sdk setup");
 
-        AddOsRow(OsRows, "macOS", "macOS and iOS", "Connect to your Mac using SSH and Screen Sharing.",
-            SetupButton("macOS and iOS"),
-            "macos ios mac xcode simulator remote ssh setup");
-
         AddOsRow(OsRows, "Other", "Other systems", "Check QEMU for custom x86 and x64 media.",
             SetupButton("Other systems"),
             "other custom iso x86 x64 bsd solaris haiku dos setup");

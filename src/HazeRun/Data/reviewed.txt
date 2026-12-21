@@ -3,8 +3,6 @@ generic|Linux|Generic Linux|https://www.kernel.org/
 custom|Other|Custom x86 ISO|https://www.qemu.org/
 lineage|Android|LineageOS|https://wiki.lineageos.org/devices/
 graphene|Android|GrapheneOS|https://grapheneos.org/releases
-ios|iOS|iOS Simulator|https://developer.apple.com/xcode/
-mac|macOS|macOS|https://support.apple.com/en-us/100100
 Linux Mint|Linux|Linux Mint|https://linuxmint.com/download.php
 Arch Linux|Linux|Arch Linux|https://archlinux.org/download/
 Manjaro|Linux|Manjaro|https://manjaro.org/

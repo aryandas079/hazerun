@@ -24,7 +24,7 @@ public sealed partial class MainWindow
         if (vm.Source != "") ActionButton(vm.Discover ? "Source" : "Target", SelectTarget);
         if (!vm.Discover) ActionButton("Filters", async () =>
         {
-            var platform = Choice("Platform", ["All", "Linux", "Android", "macOS", "iOS", "Guest"], vm.Platform);
+            var platform = Choice("Platform", ["All", "Linux", "Android", "Guest"], vm.Platform);
             if (await Dialog("Show apps", platform, "Apply").ShowAsync() == ContentDialogResult.Primary)
             { vm.Platform = (string)platform.SelectedItem; Draw(); }
         });
@@ -59,7 +59,7 @@ public sealed partial class MainWindow
         }
         ));
         if (vm.Discover)
-            foreach (var s in new[] { "WinGet", "Flathub", "F-Droid", "macOS", "iOS" }) Option(s == "WinGet" ? "Windows host · WinGet" : s, s);
+            foreach (var s in new[] { "WinGet", "Flathub", "F-Droid" }) Option(s == "WinGet" ? "Windows host · WinGet" : s, s);
         else
         {
             try { if (File.Exists(S.Android.Emulator)) foreach (var a in await S.Android.Devices(Token)) Option("Android · " + a, "AVD:" + a); }
@@ -72,12 +72,7 @@ public sealed partial class MainWindow
             foreach (var m in S.Machines.List())
                 if (S.Db.Get<Pairing>("pair", m.Id) != null) Option("Paired · " + m.Name, "VM:" + m.Id);
                 else options.Add(("Open machine · " + m.Name, () => Menu(m.Name, "No helper is paired. Install and open apps manually, or enable pairing when stopped.", ("Open machine", () => MachineActions(m)))));
-            foreach (var mac in S.Db.All<RemoteMac>("mac"))
-            {
-                if (mac.Udid != null) Option("Simulator · " + mac.Host + " · " + mac.Udid, "Simulator:" + mac.Id);
-            }
             options.Add(("Create machine", () => Now(() => Go(OsItem))));
-            options.Add(("Connect Mac", () => Now(() => Go(RemoteItem))));
         }
         await Menu(vm.Discover ? "Discover apps" : "Choose target", "Selecting a guest may start it to read installed apps.", options.ToArray());
     }
@@ -92,11 +87,6 @@ public sealed partial class MainWindow
             var found = await Task.Run(() => S.Apps.Search(source, query, Token));
             if (query != vm.Query || source != vm.Source || page != AppsItem) return;
             vm.Found = found;
-        }
-        else if (source.StartsWith("Simulator:"))
-        {
-            var mac = S.Db.Get<RemoteMac>("mac", source.Split(':')[1]) ?? throw new IOException("Mac removed. Select another target.");
-            vm.Installed = await mac.Apps(source.StartsWith("Simulator:"), Token);
         }
         else if (source.StartsWith("VM:") || source.StartsWith("WSL:") || source.StartsWith("AVD:"))
             vm.Installed = await S.Apps.Inventory(source, Token);
@@ -126,7 +116,6 @@ public sealed partial class MainWindow
             ));
         }
         else if (app.Source == "F-Droid") options.Add(("Choose emulator or APK", async () => { vm.Pending = app; Draw(); await AndroidDevices(); }));
-        else if (app.Link != null) options.Add(("Connect Mac", () => Now(() => { vm.Pending = app; Go(RemoteItem); })));
         else
         {
             options.Add(("Open on " + vm.Target(app), async () =>

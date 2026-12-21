@@ -176,10 +176,8 @@ var catalog = new Catalog();
 catalog.Load("src/HazeRun/Data/catalog.json", "src/HazeRun/Data/reviewed.txt");
 Test(catalog.Items.Count > 1000 && catalog.Items.Any(x => x.Image != null && x.Name == "Ubuntu"), "offline catalog and Ubuntu");
 Test(Catalog.Merge(catalog.Items.Concat(catalog.Items)).Count == catalog.Items.Count, "duplicate records");
-Test(catalog.Items.Where(x => x.Family is "macOS" or "iOS").All(x => x.Route == "Mac"), "Apple requires remote setup");
 var decisions = catalog.Items.Select(Capabilities.Resolve).ToList();
 Test(decisions.Count(x => x.Action == "Download verified image") == catalog.Items.Count(x => x.Image != null && x.Route == "QEMU"), "image actions match supported media only");
-Test(catalog.Items.Where(x => x.Route == "Mac").All(x => Capabilities.Resolve(x) is { Action: "Connect Mac", Bytes: null }), "no local Apple installer");
 Test(Catalog.VersionKey("10") .CompareTo(Catalog.VersionKey("9")) > 0, "release-aware sorting");
 var old = catalog.Items.First(x => x.Image != null);
 var removed = Catalog.Reconcile([old], [], [old.Source]).Single();
@@ -295,7 +293,7 @@ await Reject<InvalidOperationException>(() => session.Apps.Open(pinned with { So
 await Reject<InvalidOperationException>(() => session.Apps.Inventory("Unknown", default), "unknown target cannot start an emulator");
 if (args is ["providers"])
 {
-    var providers = new[] { "Flathub", "macOS", "iOS", "WinGet", "F-Droid" };
+    var providers = new[] { "Flathub", "WinGet", "F-Droid" };
     await Task.WhenAll(providers.Select(async source =>
     {
         try

@@ -74,7 +74,7 @@ public sealed partial class MainWindow
             }
             catch (IOException e) { Notice.Text = Diagnostics.Message(e); }
         };
-        Closed += (_, _) => { closing = true; debounce.Stop(); RemoteMac.DisconnectAll(); refresh.Stop(); operation?.Cancel(); if (operation == null) S.Db.Dispose(); };
+        Closed += (_, _) => { closing = true; debounce.Stop(); refresh.Stop(); operation?.Cancel(); if (operation == null) S.Db.Dispose(); };
         RootGrid.Loaded += (_, _) => Run(async () =>
         {
             await Task.Run(S.Machines.Recover);
@@ -243,7 +243,6 @@ public sealed partial class MainWindow
                     S.Catalog.Items.FirstOrDefault(r=>r.Source=="Ubuntu"&&r.Edition=="desktop"&&r.Image!=null)})
                     if (release != null) ReleaseRow(release);
                 Row("\uE8EA", "Android Emulator", "Choose a virtual device or import an APK", "Devices", AndroidDevices, "Android");
-                Row("\uE8AF", "Remote Mac", "Use macOS or Xcode Simulator on a Mac you control", "Connect", () => Now(() => Go(RemoteItem)), "macOS");
             }
             if (rows.Count == 0) Section.Text = vm.Query == "" ? "No machines yet. Choose an operating system or bring your own ISO." : "No matches. Try another name or version.";
         }
@@ -255,10 +254,9 @@ public sealed partial class MainWindow
             if (vm.Family == "" && vm.Query == "")
             {
                 Section.Text = $"{S.Catalog.Items.Count:N0} catalog entries · Availability depends on your PC";
-                foreach (var f in new[] { "Linux", "Windows", "Android", "macOS", "iOS", "Other" })
+                foreach (var f in new[] { "Linux", "Windows", "Android", "Other" })
                     rows.Add(new LibraryRow("", f, $"{S.Catalog.Items.Count(x => x.Family == f)} entries · " + (f switch
                     {
-                        "macOS" or "iOS" => "Requires a Mac",
                         "Android" => "Android Emulator",
                         "Windows" => "Licensed media required",
                         _ => "Browse versions and architectures"
@@ -273,7 +271,6 @@ public sealed partial class MainWindow
         }
         if (page == DownloadsItem) Downloads();
         if (page == AppsItem) ApplicationsPage();
-        if (page == RemoteItem) RemotePage();
         var hasInfo = !string.IsNullOrWhiteSpace(Section.Text);
         SectionInfoText.Text = Section.Text;
         SectionInfo.Visibility = Vis(hasInfo);
@@ -308,29 +305,6 @@ public sealed partial class MainWindow
             if (n.Contains("windows 1.") || n.Contains("windows 2.") || n.Contains("windows 3.")) return "win1x";
             if (n.Contains("server")) return "winserver";
             return "Windows";
-        }
-        if (r.Family == "macOS" || n.Contains("macos") || n.Contains("mac os"))
-        {
-            if (n.Contains("golden gate")) return "macos-golden";
-            if (n.Contains("tahoe")) return "macos-tahoe";
-            if (n.Contains("sequoia")) return "macos-sequoia";
-            if (n.Contains("sonoma")) return "macos-sonoma";
-            if (n.Contains("ventura")) return "macos-ventura";
-            if (n.Contains("monterey")) return "macos-monterey";
-            if (n.Contains("big sur")) return "macos-bigsur";
-            if (n.Contains("os x")) return "macos-osx";
-            return "macOS";
-        }
-        if (r.Family == "iOS" || n.StartsWith("ios "))
-        {
-            if (n.Contains("ios 27")) return "ios-27";
-            if (n.Contains("ios 26")) return "ios-26";
-            if (n.Contains("ios 18")) return "ios-18";
-            if (n.Contains("ios 17")) return "ios-17";
-            if (n.Contains("ios 16")) return "ios-16";
-            if (n.Contains("ios 15")) return "ios-15";
-            if (n.Contains("ios 12")) return "ios-12";
-            return "iOS";
         }
         if (n.Contains("ms-dos")) return "msdos";
         if (n.Contains("freedos")) return "freedos";
@@ -394,7 +368,7 @@ public sealed partial class MainWindow
         if (n.Contains("haiku")) return "haiku";
         if (n.Contains("smartos")) return "smartos";
         if (n.Contains("solaris") || n.Contains("openindiana") || n.Contains("omnios")) return "solaris";
-        return r.Family is "Linux" or "Windows" or "Android" or "macOS" or "iOS" ? r.Family : "Other";
+        return r.Family is "Linux" or "Windows" or "Android" ? r.Family : "Other";
     }
 
     static TextBlock Label(string text) => new() { Text = text, TextWrapping = TextWrapping.Wrap, IsTextSelectionEnabled = true };

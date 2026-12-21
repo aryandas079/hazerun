@@ -169,7 +169,7 @@ public sealed partial class MainWindow
             $"Android SDK folder · {S.Config.Sdk}\n\n" +
             "Selected components are installed directly inside HazeRun using official sources (no external browser redirects). " +
             "You will review each publisher, version, size and license before installation.\n\n" +
-            "Note: Windows 11 Hyper-V uses Windows' built-in feature and licensed media. macOS and iOS require a Mac you control under Apple's license.");
+            "Note: Windows 11 Hyper-V uses Windows' built-in feature and licensed media.");
 
         if (await Dialog("Complete one-click setup", Stack(qemuBox, sdkBox, vncBox, note), "Start setup", "Cancel").ShowAsync() != ContentDialogResult.Primary)
             return;
@@ -250,7 +250,6 @@ public sealed partial class MainWindow
             report.Add("Hyper-V (Windows 11) · Not enabled or permission required");
         }
 
-        report.Add("macOS & iOS · Connect a Mac you control in Remote Devices");
         if (javaMissing && sdkBox.IsChecked == true && !Android.HasJava)
             report.Add("Java 17 · Restart HazeRun if freshly installed");
 
@@ -362,8 +361,6 @@ public sealed partial class MainWindow
             SettingsPageView.ShowStatus("Android SDK folder updated.", InfoBarSeverity.Success);
         }
     });
-
-    internal Task OpenRemoteDevices() => RunSettingsAction(() => Now(() => Go(RemoteItem)));
 
     internal Task ChooseCustomIso() => RunSettingsAction(() => Create(null));
 
@@ -551,7 +548,6 @@ public sealed partial class MainWindow
 
     internal Task StartOsEnvironmentSetup(string osGroup) => RunSettingsAction(async () =>
     {
-        if (osGroup == "macOS and iOS") { Go(RemoteItem); return; }
         var provider = osGroup switch { "Windows" => "Hyper-V", "Android" => "SDK", _ => "QEMU" };
         var cfg = S.Config;
         if (provider == "SDK" && !S.Android.HasTools)
@@ -594,52 +590,4 @@ public sealed partial class MainWindow
         catch { SaveState(new(SetupState.Failed, "Check provider access and configuration.")); throw; }
     });
 
-    internal void RemotePage()
-    {
-        Section.Text = "Requires a Mac you control, Remote Login with a trusted SSH key, Screen Sharing and a local TigerVNC viewer. iOS requires Xcode on the Mac.";
-        CTA("Add Mac", async () =>
-        {
-            var host = new TextBox { Header = "Mac hostname", PlaceholderText = "studio.local" };
-            var user = new TextBox { Header = "Mac username" };
-            if (await Dialog("Add remote Mac", Stack(host, user, Label("Verify the Mac host key in Windows OpenSSH first. Credentials stay in your SSH agent and viewer.")), "Save").ShowAsync() == ContentDialogResult.Primary)
-            {
-                var mac = new RemoteMac(Guid.NewGuid().ToString("N"), host.Text.Trim(), user.Text.Trim());
-                mac.Validate();
-                S.Db.Save("mac", mac.Id, mac);
-                Draw();
-            }
-        });
-        ActionButton("Install TigerVNC", async () =>
-        {
-            await InstallViaWinget("TigerVNC.TigerVNC", "TigerVNC viewer", () =>
-            {
-                var found = DetectTigerVncExe();
-                if (!string.IsNullOrEmpty(found)) Save(S.Config with { Viewer = found });
-                return Task.CompletedTask;
-            });
-        });
-        foreach (var mac in S.Db.All<RemoteMac>("mac"))
-            Row("\uE8AF", mac.Host, mac.User + " · SSH + Screen Sharing", "Connect", () => Menu(mac.Host,
-                "Test SSH and Screen Sharing before connecting. In Xcode install a Simulator runtime, choose a device and run a compatible build. App Store IPAs cannot be used as simulator builds.",
-                ("Test connection", async () => await Tell("Connection", await mac.Test(Token))),
-                ("Connect desktop", () => mac.Connect(S.Config.Viewer, Token)),
-                ("Choose simulator", async () =>
-                {
-                    var devices = await mac.Devices(Token);
-                    if (devices.Count == 0) throw new IOException("Install a simulator runtime on the Mac first.");
-                    var box = Choice("Simulator and runtime", devices.Select(d => $"{d.Name} · {d.Runtime} · {d.Id}").ToArray());
-                    if (await Dialog("Select simulator", box, "Save").ShowAsync() != ContentDialogResult.Primary) return;
-                    var chosen = devices[box.SelectedIndex];
-                    S.Db.Save("mac", mac.Id, mac with { Udid = chosen.Id, Runtime = chosen.Runtime });
-                    Draw();
-                }),
-                ("Mac applications", async () =>
-                {
-                    var apps = await mac.Apps(false, Token);
-                    await Menu(mac.Host, "Open on the remote Mac", apps.Select(a => (a.Name, (Func<Task>)(() => mac.Launch(a, Token)))).ToArray());
-                }),
-                ("Open Simulator", () => mac.Simulator(Token)),
-                ("Remove profile", async () => { if (await Confirm("Remove local profile?", mac.Host, "Remove")) { S.Db.Remove("mac", mac.Id); Draw(); } }
-            )));
-    }
 }

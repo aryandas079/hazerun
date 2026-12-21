@@ -174,13 +174,7 @@ public sealed class Applications(Android android, Machines machines, Library db)
             cachedIndex = new(DateTimeOffset.UtcNow.AddMinutes(30), found);
             return Filter(found, query);
         }
-        var region = RegionInfo.CurrentRegion.TwoLetterISORegionName;
-        string entity = source == "macOS" ? "macSoftware" : "software";
-        using var doc = JsonDocument.Parse(await Web.Text($"https://itunes.apple.com/search?term={term}&country={region}&entity={entity}&limit=30", ct));
-        return doc.RootElement.GetProperty("results").EnumerateArray()
-            .Where(x => x.TryGetProperty("trackViewUrl", out var link) && Uri.TryCreate(link.GetString(), UriKind.Absolute, out var u) && u.Host == "apps.apple.com")
-            .Select(x => new AppEntry(source, x.GetProperty("bundleId").GetString()!, x.GetProperty("trackName").GetString()!, source,
-                x.GetProperty("artistName").GetString()!, x.GetProperty("trackViewUrl").GetString())).ToList();
+        throw new InvalidOperationException("Unsupported discovery source.");
     }
     public Task<string> Describe(AppEntry app, CancellationToken ct) => app.Source switch
     {

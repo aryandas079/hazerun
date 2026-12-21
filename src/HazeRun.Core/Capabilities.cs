@@ -8,7 +8,6 @@ public static class Capabilities
 {
     public static Decision Resolve(Release r) => r.Route switch
     {
-        "Mac" => new("Connect Mac", "Requires a Mac you control. iOS also needs Xcode.", "Mac", "SSH and Screen Sharing", null, r.Url),
         "SDK" when r.Source == "AOSP" => new("Choose SDK image", "Only matching emulator images can be used.", "SDK", "Android SDK", null, r.Url),
         "SDK" => new("Open official guide", "Device-specific builds require separate media.", "Guide", "Browser", null, r.Url),
         "Hyper-V" => new("Check Hyper-V", "Requires licensed Windows media.", "Hyper-V", "Hyper-V", null, r.Url),
