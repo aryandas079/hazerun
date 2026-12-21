@@ -1,66 +1,201 @@
 using HazeRun.Core;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
-using Microsoft.UI.Xaml.Input;
 using System.Diagnostics;
 using System.IO;
-using Windows.Storage.Pickers;
 using Windows.System;
-using WinRT.Interop;
 using static HazeRun.LibraryViewModel;
 
 namespace HazeRun;
 
 public sealed partial class MainWindow
 {
-    void Save(Preferences settings) { S.Db.Save("settings", "host", settings); Draw(); }
-    async Task<bool> Runtime()
+    internal void Save(Preferences settings)
+    {
+        S.Db.Save("settings", "host", settings);
+        Draw();
+    }
+
+    internal async Task<bool> Runtime()
     {
         if (await Pick() is not { } folder) return false;
         if (!File.Exists(Path.Combine(folder, "qemu-img.exe")) || !File.Exists(Path.Combine(folder, "qemu-system-x86_64.exe")))
             throw new IOException("Select the folder containing qemu-img.exe and qemu-system-x86_64.exe.");
-        Save(S.Config with { Runtime = folder }); return true;
+        Save(S.Config with { Runtime = folder });
+        return true;
     }
-    void SettingsPage()
+
+    internal void SettingsPage() => SettingsPageView.Refresh(this);
+
+    internal async Task RunSettingsAction(Func<Task> action, string? successMessage = null)
     {
-        var cfg = S.Config; var host = S.HostInfo;
-        CTA("Refresh sources", async () =>
+        if (operation != null) return;
+        operation = new();
+        SettingsPageView.SetBusy(true);
+        try
         {
-            Notice.Text = "Refreshing release metadata…";
-            await Task.Run(() => S.Catalog.Refresh(S.Cache, Token));
-            Draw();
-            Notice.Text = S.Catalog.Errors.Count == 0 ? "Catalog refreshed." : string.Join("\n", S.Catalog.Errors);
-        });
-        Section.Text = $"{host.Arch} · {host.FreeRam} MB free · {host.Cpu} processors · {Size(host.FreeDisk)} free · " + (host.Whpx ? "WHPX available" : "WHPX unavailable · use slower TCG");
-        Row("\uE7F4", "QEMU runtime", cfg.Runtime == "" ? "Choose QEMU for Windows" : cfg.Runtime, "Configure", () => Menu("QEMU runtime",
-            "Use a trusted x64 QEMU installation with GTK or SDL. Windows Hypervisor Platform is optional. Enable it in Windows Features for acceleration. TCG works without it.\nFirmware · " + (host.Firmware == "" ? "BIOS not detected" : host.Firmware),
-            ("Choose folder", () => Runtime()), ("Download information", () => Now(() => Shell.Browser("https://www.qemu.org/download/#windows")))));
-        Row("\uE8B7", "Machine and image storage", cfg.Storage, "Change", async () =>
+            await action();
+            if (!string.IsNullOrWhiteSpace(successMessage))
+                SettingsPageView.ShowStatus(successMessage, InfoBarSeverity.Success);
+        }
+        catch (OperationCanceledException)
         {
-            if (await Pick() is not { } folder) return;
-            string path = Path.GetFullPath(folder);
-            if (new[] { Path.GetTempPath(), AppContext.BaseDirectory, Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData) + @"\Packages\" }
-                .Any(baseDir => path.StartsWith(baseDir, StringComparison.OrdinalIgnoreCase))) throw new IOException("Select a durable storage folder outside app and cache directories.");
-            Save(cfg with { Storage = path });
-        });
-        Row("\uE945", "Resource limits", $"{cfg.Cap.Ram} MB · {cfg.Cap.Cores} processors for QEMU sessions", "Edit", async () =>
+            SettingsPageView.ShowStatus("Operation cancelled.", InfoBarSeverity.Warning);
+        }
+        catch (Exception ex)
         {
-            var ram = Number("Combined memory (MB)", cfg.Cap.Ram, 256, 524288);
-            var cpu = Number("Combined processors", cfg.Cap.Cores, 1, host.Cpu);
-            if (await Dialog("Resource limits", Stack(ram, cpu), "Save").ShowAsync() == ContentDialogResult.Primary)
-                Save(cfg with { Cap = new((int)ram.Value, (int)cpu.Value, 64) });
-        });
-        Row("\uE8EA", "Android SDK", cfg.Sdk, "Choose", async () => { if (await Pick() is { } folder) Save(cfg with { Sdk = folder }); });
-        Row("\uE8AF", "TigerVNC viewer", cfg.Viewer == "" ? "Select a trusted vncviewer.exe for SSH tunnels" : cfg.Viewer, "Choose", async () => { if (await Pick(".exe") is { } exe) Save(cfg with { Viewer = exe }); });
-        Row("\uE8A7", "Guest helper", "Copy hazerun.py to a trusted guest for optional app launching.", "Show file", () => Now(() =>
-            Process.Start(Tools.Start(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "explorer.exe"),
-                ["/select,", Path.Combine(AppContext.BaseDirectory, "Scripts", "hazerun.py")]))));
-        Row("\uE774", "Offline catalog", S.Catalog.Summary, "Details", () => Tell("Source coverage", S.Catalog.Summary + "\n" + string.Join("\n", S.Catalog.Items.GroupBy(x => x.Source).Select(g => g.Key + " · " + (g.Max(x => x.Checked) ?? "Reviewed"))) + "\n" + string.Join("\n", S.Catalog.Errors)));
-        Row("\uE9D9", "Diagnostics", "Last local error type · no arguments or credentials", "Inspect", () => Tell("Diagnostics", S.Db.Get<string>("settings", "diagnostic") ?? "No recorded errors."));
-        Row("\uE8A5", "Third-party notices", "Catalog sources and software licenses", "Read", () => Tell("Third-party notices", File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "Data", "NOTICES.md"))));
-        Row("\uE81C", "Recent searches", "Stored on this PC", "Clear", async () => { if (await Confirm("Clear search history?", "Remove saved queries from this PC.", "Clear")) S.Db.Remove("settings", "recent"); });
+            S.Db.Save("settings", "diagnostic", DateTime.UtcNow.ToString("u") + " · Settings · " + ex.GetType().Name);
+            SettingsPageView.ShowStatus(ex.Message, InfoBarSeverity.Error);
+        }
+        finally
+        {
+            operation.Dispose();
+            operation = null;
+            SettingsPageView.SetBusy(false);
+            if (page == SettingsItem) SettingsPageView.Refresh(this);
+        }
     }
-    void RemotePage()
+
+    internal async Task ShowPcCheckDialog()
+    {
+        var host = S.HostInfo;
+        var report =
+            $"Architecture · {host.Arch}\n" +
+            $"Processors · {host.Cpu}\n" +
+            $"Available RAM · {Size((long)host.FreeRam << 20)}\n" +
+            $"Free storage · {Size(host.FreeDisk)}\n\n" +
+            $"WHPX · {(host.Whpx ? "Available (hardware acceleration)" : "Unavailable (TCG software fallback)")}\n" +
+            $"QEMU runtime · {(File.Exists(S.Machines.Engine) ? S.Config.Runtime : "Not configured")}\n" +
+            $"Firmware · {(host.Firmware == "" ? "BIOS not detected" : host.Firmware)}\n" +
+            $"Android Emulator · {(File.Exists(S.Android.Emulator) ? "Detected" : "Check SDK folder")}";
+        await Tell("This PC check", report);
+    }
+
+    internal Task ChooseQemuRuntime() => RunSettingsAction(async () =>
+    {
+        if (await Runtime())
+            SettingsPageView.ShowStatus("QEMU runtime folder saved.", InfoBarSeverity.Success);
+    });
+
+    internal Task ChangeStorageFolder() => RunSettingsAction(async () =>
+    {
+        if (await Pick() is not { } folder) return;
+        string path = Path.GetFullPath(folder);
+        if (new[] { Path.GetTempPath(), AppContext.BaseDirectory, Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData) + @"\Packages\" }
+            .Any(baseDir => path.StartsWith(baseDir, StringComparison.OrdinalIgnoreCase)))
+            throw new IOException("Select a durable storage folder outside app and cache directories.");
+        Save(S.Config with { Storage = path });
+        SettingsPageView.ShowStatus("Storage folder updated.", InfoBarSeverity.Success);
+    });
+
+    internal Task OpenStorageFolder() => RunSettingsAction(() =>
+    {
+        var path = S.Config.Storage;
+        Directory.CreateDirectory(path);
+        Process.Start(Tools.Start(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "explorer.exe"), [path]));
+        return Task.CompletedTask;
+    });
+
+    internal Task EditResourceLimits() => RunSettingsAction(async () =>
+    {
+        var cfg = S.Config;
+        var host = S.HostInfo;
+        var ram = Number("Combined memory (MB)", cfg.Cap.Ram, 256, 524288);
+        var cpu = Number("Combined processors", cfg.Cap.Cores, 1, host.Cpu);
+        if (await Dialog("Resource limits", Stack(ram, cpu), "Save").ShowAsync() == ContentDialogResult.Primary)
+        {
+            Save(cfg with { Cap = new((int)ram.Value, (int)cpu.Value, 64) });
+            SettingsPageView.ShowStatus("Resource limits updated.", InfoBarSeverity.Success);
+        }
+    });
+
+    internal Task BrowseOsFamily(string family) => RunSettingsAction(() => Now(() => Go(OsItem, "", family)));
+
+    internal Task CheckHyperV() => RunSettingsAction(async () =>
+    {
+        await Shell.ScriptRun("HyperV", ["-Action", "Check"], Token);
+        await Tell("Hyper-V", "Management access is available. Check CPU and media requirements before installation.");
+    });
+
+    internal Task ManageAndroidDevices() => RunSettingsAction(AndroidDevices);
+
+    internal Task ChooseAndroidSdk() => RunSettingsAction(async () =>
+    {
+        if (await Pick() is { } folder)
+        {
+            Save(S.Config with { Sdk = folder });
+            SettingsPageView.ShowStatus("Android SDK folder updated.", InfoBarSeverity.Success);
+        }
+    });
+
+    internal Task OpenRemoteDevices() => RunSettingsAction(() => Now(() => Go(RemoteItem)));
+
+    internal Task ChooseCustomIso() => RunSettingsAction(() => Create(null));
+
+    internal Task ChooseVncViewer() => RunSettingsAction(async () =>
+    {
+        if (await Pick(".exe") is { } exe)
+        {
+            Save(S.Config with { Viewer = exe });
+            SettingsPageView.ShowStatus("TigerVNC viewer updated.", InfoBarSeverity.Success);
+        }
+    });
+
+    internal Task ClearVncViewer() => RunSettingsAction(() =>
+    {
+        Save(S.Config with { Viewer = "" });
+        return Task.CompletedTask;
+    }, "TigerVNC viewer cleared.");
+
+    internal Task RevealGuestHelper() => RunSettingsAction(() =>
+    {
+        Process.Start(Tools.Start(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "explorer.exe"),
+            ["/select,", Path.Combine(AppContext.BaseDirectory, "Scripts", "hazerun.py")]));
+        return Task.CompletedTask;
+    });
+
+    internal Task RefreshCatalogFromSettings() => RunSettingsAction(async () =>
+    {
+        SettingsPageView.ShowStatus("Refreshing release metadata…", InfoBarSeverity.Informational);
+        await Task.Run(() => S.Catalog.Refresh(S.Cache, Token));
+        if (S.Catalog.Errors.Count == 0)
+            SettingsPageView.ShowStatus("Catalog refreshed.", InfoBarSeverity.Success);
+        else
+            SettingsPageView.ShowStatus(string.Join(" · ", S.Catalog.Errors), InfoBarSeverity.Warning);
+    });
+
+    internal Task ShowCatalogSources() => RunSettingsAction(async () =>
+    {
+        var summary = string.Join("\n", S.Catalog.Items.GroupBy(x => x.Source)
+            .Select(g => $"{g.Key} · {g.Count()} entries · {(g.Max(x => x.Checked) ?? "Reviewed")}"));
+        if (S.Catalog.Errors.Count > 0) summary += "\n\n" + string.Join("\n", S.Catalog.Errors);
+        await Tell("Catalog source coverage", summary);
+    });
+
+    internal Task ShowDiagnostics() => RunSettingsAction(() =>
+        Tell("Diagnostics", S.Db.Get<string>("settings", "diagnostic") ?? "No recorded errors."));
+
+    internal Task ShowNotices() => RunSettingsAction(() =>
+        Tell("Third-party notices", File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "Data", "NOTICES.md"))));
+
+    internal Task ClearRecentSearches() => RunSettingsAction(async () =>
+    {
+        if (await Confirm("Clear search history?", "Remove saved queries from this PC.", "Clear"))
+        {
+            S.Db.Remove("settings", "recent");
+            SettingsPageView.ShowStatus("Recent searches cleared.", InfoBarSeverity.Success);
+        }
+    });
+
+    internal Task OpenExternal(string url) => RunSettingsAction(() => Now(() => Shell.Browser(url)));
+
+    internal Task OpenWindowsSetting(string uri) => RunSettingsAction(async () =>
+    {
+        if (!await Launcher.LaunchUriAsync(new Uri(uri)))
+            throw new IOException("Could not open " + uri);
+    });
+
+    internal void RemotePage()
     {
         Section.Text = "Requires a Mac you control, Remote Login with a trusted SSH key, Screen Sharing and a local TigerVNC viewer. iOS requires Xcode on the Mac.";
         CTA("Add Mac", async () =>
@@ -70,7 +205,8 @@ public sealed partial class MainWindow
             if (await Dialog("Add remote Mac", Stack(host, user, Label("Verify the Mac host key in Windows OpenSSH first. Credentials stay in your SSH agent and viewer.")), "Save").ShowAsync() == ContentDialogResult.Primary)
             {
                 var mac = new RemoteMac(Guid.NewGuid().ToString("N"), host.Text.Trim(), user.Text.Trim());
-                S.Db.Save("mac", mac.Id, mac); Draw();
+                S.Db.Save("mac", mac.Id, mac);
+                Draw();
             }
         });
         ActionButton("Screen Sharing guide", () => Now(() => Shell.Browser("https://support.apple.com/guide/mac-help/turn-screen-sharing-on-or-off-mh11848/mac")));

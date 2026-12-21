@@ -15,7 +15,7 @@ public sealed class LibraryViewModel(Session session)
     public Session Session => session;
     public string Query { get; set; } = "";
     public string Family { get; set; } = "";
-    public string Source { get; set; } = "Windows";
+    public string Source { get; set; } = "";
     public List<AppEntry> Installed { get; set; } = [];
     public List<AppEntry> Found { get; set; } = [];
     public bool Discover { get; set; }
@@ -34,7 +34,7 @@ public sealed class LibraryViewModel(Session session)
         .Where(r => (Family == "" || r.Family == Family) && r.Matches(Query))
         .OrderByDescending(r => r.Image != null).ThenBy(r => r.Legacy).ThenBy(r => r.Name).ThenByDescending(r => r.Version);
     public IEnumerable<AppEntry> Apps => (Discover ? Found : Installed)
-        .Where(a => (Discover || Matches(a.Name + " " + a.Id)) && (!Launchable || a.Source is "Start" or "WSLg" or "Flatpak" or "Android" or "Guest" or "Mac" or "Simulator"))
+        .Where(a => (Discover || (a.IsVirtualApp && Matches(a.Name + " " + a.Id))) && (!Launchable || a.IsVirtualApp))
         .Where(a => Platform == "All" || Platform == (a.Source switch { "WinGet" or "Start" => "Windows", "Flathub" or "WSLg" or "Flatpak" => "Linux", "F-Droid" => "Android", "Mac" => "macOS", "Simulator" => "iOS", _ => a.Source }));
     public bool Matches(string value) => value.Contains(Query.Trim(), StringComparison.OrdinalIgnoreCase);
     public void Remember()

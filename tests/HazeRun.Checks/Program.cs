@@ -148,6 +148,8 @@ if (args is ["android", var sdk, var device] && Environment.GetEnvironmentVariab
     finally { await Stop(); }
 }
 var pinned = new AppEntry("Android", "com.example", "Same", "TestA");
+Test(pinned.IsVirtualApp && (pinned with {Source="Guest", Target="VM:test"}).IsVirtualApp &&
+    !(pinned with {Source="Start", Target="Windows"}).IsVirtualApp, "guest inventory hides Windows host apps");
 var session = new Session(db);
 Test(session.Pin(pinned) != session.Pin(pinned with { Target = "TestB" }), "app pin by target");
 File.WriteAllText(session.Cache, "[malformed");

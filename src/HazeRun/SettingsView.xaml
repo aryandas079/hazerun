@@ -1,0 +1,246 @@
+<UserControl
+    x:Class="HazeRun.SettingsView"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+
+    <UserControl.Resources>
+        <Style x:Key="CardSurface" TargetType="Border">
+            <Setter Property="Background" Value="{ThemeResource CardBackgroundFillColorDefaultBrush}" />
+            <Setter Property="BorderBrush" Value="{ThemeResource CardStrokeColorDefaultBrush}" />
+            <Setter Property="BorderThickness" Value="1" />
+            <Setter Property="CornerRadius" Value="10" />
+        </Style>
+
+        <Style x:Key="SectionTitle" TargetType="TextBlock" BasedOn="{StaticResource BodyStrongTextBlockStyle}">
+            <Setter Property="FontSize" Value="15" />
+            <Setter Property="Margin" Value="2,0,0,2" />
+        </Style>
+
+        <Style x:Key="SubtleDetail" TargetType="TextBlock">
+            <Setter Property="FontSize" Value="12.5" />
+            <Setter Property="Foreground" Value="{ThemeResource TextFillColorSecondaryBrush}" />
+            <Setter Property="TextWrapping" Value="Wrap" />
+        </Style>
+
+        <Style x:Key="ChipPill" TargetType="Border">
+            <Setter Property="CornerRadius" Value="12" />
+            <Setter Property="Padding" Value="10,4" />
+            <Setter Property="Background" Value="{ThemeResource SubtleFillColorSecondaryBrush}" />
+            <Setter Property="BorderBrush" Value="{ThemeResource ControlStrokeColorDefaultBrush}" />
+            <Setter Property="BorderThickness" Value="1" />
+        </Style>
+
+        <Style x:Key="ThemePreviewCard" TargetType="Button">
+            <Setter Property="Background" Value="{ThemeResource CardBackgroundFillColorDefaultBrush}" />
+            <Setter Property="BorderBrush" Value="{ThemeResource CardStrokeColorDefaultBrush}" />
+            <Setter Property="BorderThickness" Value="1.5" />
+            <Setter Property="CornerRadius" Value="10" />
+            <Setter Property="Padding" Value="12" />
+            <Setter Property="HorizontalAlignment" Value="Stretch" />
+            <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+        </Style>
+    </UserControl.Resources>
+
+    <ScrollViewer x:Name="RootScroll" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+        <StackPanel x:Name="OuterStack" HorizontalAlignment="Stretch" Padding="32,12,32,36" Spacing="20">
+
+            <!-- Header -->
+            <TextBlock Text="Settings" Style="{StaticResource TitleLargeTextBlockStyle}" AutomationProperties.HeadingLevel="Level1" />
+
+            <!-- Search + Category Chips -->
+            <StackPanel Spacing="10">
+                <AutoSuggestBox
+                    x:Name="FilterBox"
+                    PlaceholderText="Search appearance, setup, operating systems, or Windows settings..."
+                    QueryIcon="Find"
+                    TextChanged="FilterBox_TextChanged" />
+
+                <ScrollViewer HorizontalScrollMode="Enabled" HorizontalScrollBarVisibility="Auto" VerticalScrollMode="Disabled" VerticalScrollBarVisibility="Disabled">
+                    <StackPanel x:Name="CategoryBar" Orientation="Horizontal" Spacing="6" />
+                </ScrollViewer>
+            </StackPanel>
+
+            <!-- Status / Progress feedback -->
+            <StackPanel Spacing="6">
+                <ProgressBar x:Name="BusyBar" IsIndeterminate="True" Visibility="Collapsed" />
+                <InfoBar x:Name="StatusBanner" IsOpen="False" IsClosable="True" />
+            </StackPanel>
+
+            <!-- 1. Appearance & Customization -->
+            <StackPanel x:Name="AppearanceSection" Spacing="10" Tag="appearance">
+                <Grid ColumnDefinitions="*,Auto">
+                    <TextBlock Text="Appearance" Style="{StaticResource SectionTitle}" />
+                    <Button x:Name="ResetAppearanceBtn" Grid.Column="1" Style="{StaticResource SubtleButtonStyle}" Padding="10,4" Click="ResetAppearance_Click">
+                        <StackPanel Orientation="Horizontal" Spacing="6">
+                            <FontIcon Glyph="&#xE72C;" FontSize="12" />
+                            <TextBlock Text="Reset defaults" FontSize="12" />
+                        </StackPanel>
+                    </Button>
+                </Grid>
+
+                <!-- Theme visual preview cards -->
+                <Border Style="{StaticResource CardSurface}" Padding="16">
+                    <StackPanel Spacing="12">
+                        <StackPanel Spacing="2">
+                            <TextBlock Text="App theme" FontWeight="SemiBold" />
+                            <TextBlock Text="Follow Windows automatically or lock HazeRun to light or dark mode." Style="{StaticResource SubtleDetail}" />
+                        </StackPanel>
+
+                        <Grid ColumnDefinitions="*,*,*" ColumnSpacing="10">
+                            <!-- System -->
+                            <Button x:Name="ThemeWindowsCard" Grid.Column="0" Style="{StaticResource ThemePreviewCard}" Tag="Windows" Click="ThemeCard_Click">
+                                <StackPanel Spacing="8">
+                                    <Border Height="54" CornerRadius="6" BorderThickness="1" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}">
+                                        <Grid ColumnDefinitions="*,*">
+                                            <Border Grid.Column="0" Background="#F3F5F8" CornerRadius="5,0,0,5">
+                                                <StackPanel Padding="8,8,0,0" Spacing="4">
+                                                    <Border Height="6" Width="30" CornerRadius="3" Background="#D0D7E2" HorizontalAlignment="Left" />
+                                                    <Border Height="10" Width="40" CornerRadius="3" Background="#FFFFFF" HorizontalAlignment="Left" />
+                                                </StackPanel>
+                                            </Border>
+                                            <Border Grid.Column="1" Background="#1C1F26" CornerRadius="0,5,5,0">
+                                                <StackPanel Padding="0,8,8,0" Spacing="4">
+                                                    <Border Height="6" Width="28" CornerRadius="3" Background="#363C49" HorizontalAlignment="Right" />
+                                                    <Border Height="10" Width="36" CornerRadius="3" Background="#2B303B" HorizontalAlignment="Right" />
+                                                </StackPanel>
+                                            </Border>
+                                        </Grid>
+                                    </Border>
+                                    <Grid ColumnDefinitions="*,Auto">
+                                        <TextBlock Text="System" FontWeight="SemiBold" FontSize="13" />
+                                        <FontIcon x:Name="ThemeWindowsCheck" Grid.Column="1" Glyph="&#xE73E;" FontSize="13" Visibility="Collapsed" />
+                                    </Grid>
+                                </StackPanel>
+                            </Button>
+
+                            <!-- Light -->
+                            <Button x:Name="ThemeLightCard" Grid.Column="1" Style="{StaticResource ThemePreviewCard}" Tag="Light" Click="ThemeCard_Click">
+                                <StackPanel Spacing="8">
+                                    <Border Height="54" CornerRadius="6" Background="#F3F5F8" BorderThickness="1" BorderBrush="#E2E6EC">
+                                        <StackPanel Padding="10,9,10,0" Spacing="5">
+                                            <Border Height="6" Width="44" CornerRadius="3" Background="#CBD5E1" HorizontalAlignment="Left" />
+                                            <Border Height="18" CornerRadius="4" Background="#FFFFFF" BorderThickness="1" BorderBrush="#E2E8F0" />
+                                        </StackPanel>
+                                    </Border>
+                                    <Grid ColumnDefinitions="*,Auto">
+                                        <TextBlock Text="Light" FontWeight="SemiBold" FontSize="13" />
+                                        <FontIcon x:Name="ThemeLightCheck" Grid.Column="1" Glyph="&#xE73E;" FontSize="13" Visibility="Collapsed" />
+                                    </Grid>
+                                </StackPanel>
+                            </Button>
+
+                            <!-- Dark -->
+                            <Button x:Name="ThemeDarkCard" Grid.Column="2" Style="{StaticResource ThemePreviewCard}" Tag="Dark" Click="ThemeCard_Click">
+                                <StackPanel Spacing="8">
+                                    <Border Height="54" CornerRadius="6" Background="#1C1F26" BorderThickness="1" BorderBrush="#2E3440">
+                                        <StackPanel Padding="10,9,10,0" Spacing="5">
+                                            <Border Height="6" Width="44" CornerRadius="3" Background="#3B4252" HorizontalAlignment="Left" />
+                                            <Border Height="18" CornerRadius="4" Background="#252A34" BorderThickness="1" BorderBrush="#353B48" />
+                                        </StackPanel>
+                                    </Border>
+                                    <Grid ColumnDefinitions="*,Auto">
+                                        <TextBlock Text="Dark" FontWeight="SemiBold" FontSize="13" />
+                                        <FontIcon x:Name="ThemeDarkCheck" Grid.Column="1" Glyph="&#xE73E;" FontSize="13" Visibility="Collapsed" />
+                                    </Grid>
+                                </StackPanel>
+                            </Button>
+                        </Grid>
+                    </StackPanel>
+                </Border>
+
+                <!-- Accent color studio -->
+                <Border Style="{StaticResource CardSurface}" Padding="16">
+                    <StackPanel Spacing="12">
+                        <Grid ColumnDefinitions="*,Auto" ColumnSpacing="12">
+                            <StackPanel Spacing="2">
+                                <TextBlock Text="Accent color" FontWeight="SemiBold" />
+                                <TextBlock Text="Colors primary actions, active tabs, highlights, and selected cards." Style="{StaticResource SubtleDetail}" />
+                            </StackPanel>
+                            <Border x:Name="AccentReadoutPill" Grid.Column="1" Style="{StaticResource ChipPill}" VerticalAlignment="Center">
+                                <StackPanel Orientation="Horizontal" Spacing="7" VerticalAlignment="Center">
+                                    <Ellipse x:Name="AccentReadoutDot" Width="10" Height="10" />
+                                    <TextBlock x:Name="AccentReadoutText" FontSize="12" FontWeight="SemiBold" />
+                                </StackPanel>
+                            </Border>
+                        </Grid>
+
+                        <StackPanel x:Name="AccentSwatches" Orientation="Horizontal" Spacing="8" />
+                    </StackPanel>
+                </Border>
+
+                <!-- Backdrop, Navigation & Density -->
+                <Border Style="{StaticResource CardSurface}">
+                    <StackPanel x:Name="AppearanceRows" />
+                </Border>
+            </StackPanel>
+
+            <!-- 2. App Setup -->
+            <StackPanel x:Name="SetupSection" Spacing="10" Tag="setup">
+                <TextBlock Text="App setup" Style="{StaticResource SectionTitle}" />
+
+                <!-- This PC Readiness Card -->
+                <Border Style="{StaticResource CardSurface}" Padding="16">
+                    <StackPanel Spacing="12">
+                        <Grid ColumnDefinitions="*,Auto" ColumnSpacing="12">
+                            <StackPanel Spacing="2">
+                                <TextBlock Text="This PC readiness" FontWeight="SemiBold" />
+                                <TextBlock x:Name="PcSummaryText" Style="{StaticResource SubtleDetail}" />
+                            </StackPanel>
+                            <Button Grid.Column="1" Content="Run check" MinWidth="104" Click="PcCheck_Click" />
+                        </Grid>
+                        <StackPanel x:Name="PcStatusChips" Orientation="Horizontal" Spacing="6" />
+                    </StackPanel>
+                </Border>
+
+                <Border Style="{StaticResource CardSurface}">
+                    <StackPanel x:Name="SetupRows" />
+                </Border>
+            </StackPanel>
+
+            <!-- 3. Operating Systems -->
+            <StackPanel x:Name="OsSection" Spacing="10" Tag="os">
+                <TextBlock Text="Operating systems" Style="{StaticResource SectionTitle}" />
+                <Border Style="{StaticResource CardSurface}">
+                    <StackPanel x:Name="OsRows" />
+                </Border>
+
+                <!-- Quick Windows OS Settings -->
+                <Border Style="{StaticResource CardSurface}" Padding="16">
+                    <StackPanel Spacing="10">
+                        <StackPanel Spacing="2">
+                            <TextBlock Text="Windows system settings" FontWeight="SemiBold" />
+                            <TextBlock Text="Jump directly to relevant Windows Settings pages." Style="{StaticResource SubtleDetail}" />
+                        </StackPanel>
+                        <Grid x:Name="WindowsLinksGrid" ColumnDefinitions="*,*,*" RowDefinitions="Auto,Auto" ColumnSpacing="8" RowSpacing="8" />
+                    </StackPanel>
+                </Border>
+            </StackPanel>
+
+            <!-- 4. Connections & Guest Apps -->
+            <StackPanel x:Name="ConnectionsSection" Spacing="10" Tag="connections">
+                <TextBlock Text="Connections and guest apps" Style="{StaticResource SectionTitle}" />
+                <Border Style="{StaticResource CardSurface}">
+                    <StackPanel x:Name="ConnectionRows" />
+                </Border>
+            </StackPanel>
+
+            <!-- 5. Catalog & Maintenance -->
+            <StackPanel x:Name="MaintenanceSection" Spacing="10" Tag="maintenance">
+                <TextBlock Text="Catalog and maintenance" Style="{StaticResource SectionTitle}" />
+                <Border Style="{StaticResource CardSurface}">
+                    <StackPanel x:Name="MaintenanceRows" />
+                </Border>
+            </StackPanel>
+
+            <!-- Empty filter state -->
+            <Border x:Name="NoMatchesCard" Style="{StaticResource CardSurface}" Padding="32" Visibility="Collapsed">
+                <StackPanel HorizontalAlignment="Center" Spacing="6">
+                    <FontIcon Glyph="&#xE721;" FontSize="22" Foreground="{ThemeResource TextFillColorTertiaryBrush}" />
+                    <TextBlock Text="No matching settings" FontWeight="SemiBold" HorizontalAlignment="Center" />
+                    <TextBlock Text="Try another search term or switch back to All." Style="{StaticResource SubtleDetail}" HorizontalAlignment="Center" />
+                </StackPanel>
+            </Border>
+
+        </StackPanel>
+    </ScrollViewer>
+</UserControl>

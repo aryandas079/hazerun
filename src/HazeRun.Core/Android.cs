@@ -6,6 +6,7 @@ namespace HazeRun.Core;
 public record AppEntry(string Source, string Id, string Name, string Target, string Publisher = "", string? Link = null)
 {
     public string Key => $"{Source}:{Target}:{Id}";
+    public bool IsVirtualApp => Source is "Guest" or "Android" or "WSLg" or "Flatpak" or "Simulator";
 }
 public interface IInventory { Task<List<AppEntry>> Inventory(string target, CancellationToken ct); }
 public interface ILaunch { Task Open(AppEntry app, CancellationToken ct); }

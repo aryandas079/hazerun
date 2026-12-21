@@ -16,8 +16,12 @@ public sealed partial class MainWindow
     void ApplicationsPage()
     {
         ActionButton("Discover", () => Now(() => { vm.Discover = true; vm.Source = "WinGet"; vm.Launchable = false; vm.Platform = "All"; vm.Found.Clear(); Draw(); }));
-        ActionButton("Installed", async () => { vm.Discover = false; vm.Source = "Windows"; vm.Platform = "All"; vm.Installed.Clear(); Draw(); await FindApps(); });
-        ActionButton(vm.Discover ? "Source" : "Target", SelectTarget);
+        ActionButton("Installed", async () =>
+        {
+            if (vm.Discover) { vm.Source = ""; vm.Installed.Clear(); }
+            vm.Discover = false; vm.Platform = "All"; Draw(); await FindApps();
+        });
+        if (vm.Source != "") ActionButton(vm.Discover ? "Source" : "Target", SelectTarget);
         ActionButton("Filters", async () =>
         {
             var platform = Choice("Platform", ["All", "Windows", "Linux", "Android", "macOS", "iOS", "Guest"], vm.Platform);
@@ -26,9 +30,10 @@ public sealed partial class MainWindow
             { vm.Platform = (string)platform.SelectedItem; vm.Launchable = supported.IsChecked == true; Draw(); }
         });
         ActionButton("Android devices", AndroidDevices);
-        CTA(vm.Discover ? "Search" : "Refresh", FindApps);
+        CTA(vm.Discover ? "Search" : vm.Source == "" ? "Choose target" : "Refresh", FindApps);
         foreach (var app in vm.Apps) AppRow(app);
         Section.Text = (vm.Discover ? "Discover · " : "Installed · ") + vm.Source + (rows.Count == 0 ? (vm.Discover ? " · Choose a source and search online." : " · Choose a target or refresh installed apps.") : $" · {rows.Count} results");
+        if (!vm.Discover && vm.Source == "") Section.Text = "Choose a virtual machine or emulator to see its installed apps.";
         if (vm.Pending is { } pending)
         {
             Section.Text += "\nSelected for setup · " + pending.Name;
@@ -51,7 +56,6 @@ public sealed partial class MainWindow
             foreach (var s in new[] { "WinGet", "Flathub", "F-Droid", "macOS", "iOS" }) Option(s, s);
         else
         {
-            Option("This PC · Windows", "Windows");
             if (File.Exists(S.Android.Emulator)) foreach (var a in await S.Android.Devices(Token)) Option("Android · " + a, "AVD:" + a);
             if (File.Exists(Tools.SystemExe("wsl.exe")))
             {
@@ -63,7 +67,6 @@ public sealed partial class MainWindow
                 else options.Add(("Open machine · " + m.Name, () => Menu(m.Name, "No helper is paired. Install and open apps manually, or enable pairing when stopped.", ("Open machine", () => MachineActions(m)))));
             foreach (var mac in S.Db.All<RemoteMac>("mac"))
             {
-                Option("Mac · " + mac.Host, "Mac:" + mac.Id);
                 Option("Simulator · " + mac.Host, "Simulator:" + mac.Id);
             }
             options.Add(("Create machine", () => Now(() => Go(OsItem))));
@@ -74,14 +77,17 @@ public sealed partial class MainWindow
     async Task FindApps()
     {
         var source = vm.Source;
+        if (!vm.Discover && source == "") { await SelectTarget(); return; }
         Notice.Text = vm.Discover ? "Searching " + source + "…" : "Reading apps on " + source + "…";
         if (vm.Discover) vm.Found = await S.Apps.Search(source, vm.Query, Token);
-        else if (source.StartsWith("Mac:") || source.StartsWith("Simulator:"))
+        else if (source.StartsWith("Simulator:"))
         {
             var mac = S.Db.Get<RemoteMac>("mac", source.Split(':')[1]) ?? throw new IOException("Mac removed. Select another target.");
             vm.Installed = await mac.Apps(source.StartsWith("Simulator:"), Token);
         }
-        else vm.Installed = await S.Apps.Inventory(source, Token);
+        else if (source.StartsWith("VM:") || source.StartsWith("WSL:") || source.StartsWith("AVD:"))
+            vm.Installed = await S.Apps.Inventory(source, Token);
+        else throw new IOException("Choose a virtual machine or emulator.");
         Notice.Text = ""; Draw();
     }
     async Task AppActions(AppEntry app)
@@ -146,6 +152,8 @@ public sealed partial class MainWindow
         if (await Confirm("Review installation", $"Package · {app.Id}\nSource · {app.Source}\nDestination · {vm.Target(app)}\nThis will install the app and any required dependencies.\n{info}", "Install"))
         {
             await S.Apps.Install(app, Token);
+            if (app.Source == "WinGet") { Notice.Text = "Installed on this PC."; return; }
+            vm.Installed.Clear();
             vm.Discover = false; vm.Source = app.Source == "Local APK" ? "AVD:" + app.Target : app.Target; vm.Pending = null; vm.Platform = "All";
             Go(AppsItem); await FindApps();
         }
@@ -158,7 +166,7 @@ public sealed partial class MainWindow
         {
             foreach (var name in await sdk.Devices(Token))
                 actions.Add((name, () => Menu(name, "Only this Android emulator will be targeted.",
-                    ("Start and list apps", async () => { vm.Discover = false; vm.Source = "AVD:" + name; vm.Platform = "All"; Go(AppsItem); await FindApps(); }
+                    ("Start and list apps", async () => { vm.Discover = false; vm.Source = "AVD:" + name; vm.Installed.Clear(); vm.Platform = "All"; Go(AppsItem); await FindApps(); }
                 ),
                     ("Install APK", async () => { if (await Pick(".apk") is { } path) await Install(await sdk.Inspect(path, name, Token)); }
                 ),

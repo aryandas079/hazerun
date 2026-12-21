@@ -30,6 +30,7 @@ public sealed partial class MainWindow
     void InitializeLibrary(Session session, string? pin)
     {
         vm = new(session);
+        InitializeAppearance();
         Go(HomeItem, push: false);
         Primary.Click += (_, _) => Run(main);
         Cancel.Click += (_, _) => operation?.Cancel();
@@ -80,8 +81,6 @@ public sealed partial class MainWindow
                 var entry = S.Db.Get<AppEntry>("pin", pin) ?? throw new IOException("Shortcut no longer pinned. Pin an installed app again.");
                 if (await Confirm("Open with HazeRun", entry.Name + " on " + vm.Target(entry), "Open")) await vm.Open(entry, Token);
             }
-            try { vm.Installed = await S.Apps.Inventory("Windows", Token); if (page == HomeItem || page == AppsItem) Draw(); }
-            catch (Exception ex) { Notice.Text = "Start inventory unavailable. " + ex.Message; }
         });
     }
     async void Run(Func<Task>? action)
@@ -120,8 +119,10 @@ public sealed partial class MainWindow
     }
     void Go(NavigationViewItem target, string query = "", string family = "", bool push = true)
     {
-        if (push && (page != target || vm.Family != family || vm.Query != query)) history.Push((page, vm.Query, vm.Family));
+        if (target == HomeItem) history.Clear();
+        else if (push && (page != target || vm.Family != family || vm.Query != query)) history.Push((page, vm.Query, vm.Family));
         page = target;
+        if (target == SettingsItem) SettingsPageView.ResetScroll();
         navigating = true;
         NavView.SelectedItem = target;
         NavView.IsPaneOpen = false;
@@ -142,12 +143,14 @@ public sealed partial class MainWindow
         return button;
     }
     void ActionButton(string title, Func<Task> command) => Actions.Children.Add(ButtonFor(title, command));
-    void Row(string icon, string title, string detail, string action, Func<Task> cmd) => rows.Add(new(icon, title, detail, action, cmd));
+    void Row(string icon, string title, string detail, string action, Func<Task> cmd, string? platform = null) => rows.Add(new(icon, title, detail, action, cmd, platform));
     void Draw()
     {
-        Workspace.Visibility = Vis(page != AboutItem);
+        Workspace.Visibility = Vis(page != AboutItem && page != SettingsItem);
+        SettingsPageView.Visibility = Vis(page == SettingsItem);
         AboutPage.Visibility = Vis(page == AboutItem);
         if (page == AboutItem) return;
+        if (page == SettingsItem) { SettingsPage(); return; }
         Back.Visibility = Vis(history.Count > 0);
         Search.Visibility = Vis(page == HomeItem || page == OsItem || page == AppsItem || page == MachinesItem);
         Search.PlaceholderText = page == HomeItem ? "Search apps, machines and operating systems   (Ctrl+K)" : page == AppsItem && vm.Discover ? "Search this source and press Enter" : "Filter by name, version or architecture";
@@ -174,11 +177,11 @@ public sealed partial class MainWindow
                 Row("\uE7F4", h.Name, "Windows 11 · Hyper-V generation 2", "Manage", () => HyperActions(h));
             if (page == HomeItem)
             {
-                foreach (var pin in S.Db.All<AppEntry>("pin").Where(a => vm.Matches(a.Name)))
+                foreach (var pin in S.Db.All<AppEntry>("pin").Where(a => a.IsVirtualApp && vm.Matches(a.Name)))
                     Row("\uE718", pin.Name, "Pinned · " + vm.Target(pin), "Open", () => AppActions(pin));
                 if (vm.Query != "")
                 {
-                    foreach (var a in vm.Installed.Where(a => vm.Matches(a.Name))) AppRow(a);
+                    foreach (var a in vm.Installed.Where(a => a.IsVirtualApp && vm.Matches(a.Name))) AppRow(a);
                     foreach (var r in vm.Releases) ReleaseRow(r);
                 }
             }
@@ -188,8 +191,8 @@ public sealed partial class MainWindow
                 foreach (var release in new[]{S.Catalog.Items.FirstOrDefault(r=>r.Edition=="alpine-virt"&&r.Image!=null),
                     S.Catalog.Items.FirstOrDefault(r=>r.Source=="Ubuntu"&&r.Edition=="desktop"&&r.Image!=null)})
                     if (release != null) ReleaseRow(release);
-                Row("\uE8EA", "Android Emulator", "Choose a virtual device or import an APK", "Devices", AndroidDevices);
-                Row("\uE8AF", "Remote Mac", "Use macOS or Xcode Simulator on a Mac you control", "Connect", () => Now(() => Go(RemoteItem)));
+                Row("\uE8EA", "Android Emulator", "Choose a virtual device or import an APK", "Devices", AndroidDevices, "Android");
+                Row("\uE8AF", "Remote Mac", "Use macOS or Xcode Simulator on a Mac you control", "Connect", () => Now(() => Go(RemoteItem)), "macOS");
             }
             if (rows.Count == 0) Section.Text = vm.Query == "" ? "No machines yet. Choose an operating system or bring your own ISO." : "No matches. Try another name or version.";
         }
@@ -220,7 +223,6 @@ public sealed partial class MainWindow
         }
         if (page == DownloadsItem) Downloads();
         if (page == AppsItem) ApplicationsPage();
-        if (page == SettingsItem) SettingsPage();
         if (page == RemoteItem) RemotePage();
         Results.ItemsSource = rows.ToArray();
     }
@@ -231,7 +233,7 @@ public sealed partial class MainWindow
         "Details" => "Details",
         "Hyper-V" => "Check Hyper-V",
         _ => r.Image == null ? "Provide media" : "View image"
-    }, () => Create(r));
+    }, () => Create(r), r.Family is "Linux" or "Windows" or "Android" or "macOS" or "iOS" ? r.Family : null);
 
     static TextBlock Label(string text) => new() { Text = text, TextWrapping = TextWrapping.Wrap, IsTextSelectionEnabled = true };
     static StackPanel Stack(params UIElement[] children)

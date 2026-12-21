@@ -4,6 +4,10 @@
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
     <Application.Resources>
         <ResourceDictionary>
+            <SolidColorBrush x:Key="LibraryAccent" Color="#135DB8"/>
+            <SolidColorBrush x:Key="LibraryAccentSoft" Color="#1F135DB8"/>
+            <SolidColorBrush x:Key="LibraryAccentBorder" Color="#55135DB8"/>
+            <SolidColorBrush x:Key="LibraryAccentForeground" Color="#FFFFFF"/>
             <ResourceDictionary.MergedDictionaries>
                 <XamlControlsResources xmlns="using:Microsoft.UI.Xaml.Controls" />
             </ResourceDictionary.MergedDictionaries>
