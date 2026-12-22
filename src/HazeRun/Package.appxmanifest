@@ -9,7 +9,7 @@
   <Identity
     Name="AryanDas.HazeRun"
     Publisher="CN=Aryan Das"
-    Version="1.0.20.0" />
+    Version="1.0.22.0" />
 
   <mp:PhoneIdentity PhoneProductId="d83a4d3f-3a57-4f8b-90a2-0f8f8c4f1c9a" PhonePublisherId="00000000-0000-0000-0000-000000000000"/>
 

@@ -383,7 +383,15 @@ public sealed partial class MainWindow
                 await Tell("Save this key privately now", "Shown once. Enter in the guest helper after each sign-in.\n" + secret);
             });
             Add("Remove from library", async () => { if (await Confirm("Remove entry only?", "Keep files at " + m.Folder, "Remove")) await svc.Remove(id, false, Token); });
-            if (File.Exists(m.Disk)) Add("Uninstall (delete disk)", async () => { if (await Confirm("Permanently delete disk and snapshots?", m.Disk + "\nOriginal ISO will be kept.", "Delete disk")) await svc.Remove(id, true, Token); });
+            Add("Uninstall OS", async () =>
+            {
+                var hasDisk = File.Exists(m.Disk);
+                var msg = hasDisk
+                    ? $"Permanently delete disk and snapshots at {m.Disk}?\nOriginal ISO will be kept."
+                    : $"Remove {m.Name} and its machine entry from HazeRun?";
+                if (await Confirm($"Uninstall {m.Name}?", msg, "Uninstall"))
+                    await svc.Remove(id, hasDisk, Token);
+            });
         }
         var pending = S.Db.Get<string>("checkpoint", id) == null ? "" : "\nCheckpoint interrupted. Inspect the disk offline before continuing.";
         try { await Menu(m.Name, $"{m.State} · {m.Profile}\n{m.Folder}\n{m.Iso ?? "Disk boot"}\n{m.Error}{pending}", cmds.ToArray()); }

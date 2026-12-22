@@ -85,7 +85,8 @@ public sealed partial class SettingsView : UserControl
     }
 
     internal void SetBusy(bool busy) =>
-        CancelCurrent.Visibility = BusyBar.Visibility = busy ? Visibility.Visible : Visibility.Collapsed;
+        // Keep download/background operation bars off the Settings page.
+        CancelCurrent.Visibility = BusyBar.Visibility = Visibility.Collapsed;
 
     internal void ResetScroll() => RootScroll.ChangeView(null, 0, null);
 
