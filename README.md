@@ -1,195 +1,242 @@
 <div align="center">
-  <img src="src/HazeRun/Assets/Square44x44Logo.targetsize-256_altform-unplated.png" width="112" height="112" alt="HazeRun logo">
+  <img src="src/HazeRun/Assets/Square44x44Logo.targetsize-256_altform-unplated.png" width="108" height="108" alt="HazeRun logo">
   <h1>HazeRun</h1>
-  <p>Download operating systems, create virtual machines and launch Android devices from one Windows desktop app.</p>
+  <p><strong>Download operating systems, run virtual machines, and launch Android devices from one modern Windows desktop app.</strong></p>
 
-[![Build and tests](https://github.com/aryandas079/hazerun/actions/workflows/build.yml/badge.svg)](https://github.com/aryandas079/hazerun/actions/workflows/build.yml)
-[![OS catalogue](https://github.com/aryandas079/hazerun/actions/workflows/catalog.yml/badge.svg)](https://github.com/aryandas079/hazerun/actions/workflows/catalog.yml)
-[![License](https://img.shields.io/badge/license-Apache_2.0-93c9b0)](LICENSE)
-![Windows](https://img.shields.io/badge/Windows-x64%20%7C%20ARM64-0078D4)
-![WinUI 3](https://img.shields.io/badge/WinUI-3-005A9E)
-![.NET 8](https://img.shields.io/badge/.NET-8-512BD4?logo=dotnet)
+  [![Build and tests](https://github.com/aryandas079/hazerun/actions/workflows/build.yml/badge.svg)](https://github.com/aryandas079/hazerun/actions/workflows/build.yml)
+  [![OS catalogue](https://github.com/aryandas079/hazerun/actions/workflows/catalog.yml/badge.svg)](https://github.com/aryandas079/hazerun/actions/workflows/catalog.yml)
+  [![License](https://img.shields.io/badge/license-Apache_2.0-2d6a4f)](LICENSE)
+  ![Platform](https://img.shields.io/badge/Windows-x64%20%7C%20ARM64-0078D4)
+  ![WinUI 3](https://img.shields.io/badge/WinUI-3-005A9E)
+  ![.NET 8](https://img.shields.io/badge/.NET-8-512BD4?logo=dotnet)
 
-**[Downloads](#downloads)** · **[Quick start](#quick-start)** · **[Guest support](#guest-support)** · **[Architecture](#architecture)** · **[Build](#build-from-source)** · **[Troubleshooting](#troubleshooting)**
+  <p>
+    <a href="#screenshots">Screenshots</a> ·
+    <a href="#features">Features</a> ·
+    <a href="#os-catalogue">OS Catalogue</a> ·
+    <a href="#quick-start">Quick Start</a> ·
+    <a href="#hardware--performance">Performance</a> ·
+    <a href="#architecture">Architecture</a> ·
+    <a href="#build-from-source">Build</a> ·
+    <a href="#security--licensing">Security</a>
+  </p>
 
+  <br>
+  <img src="docs/screenshots/home.png" alt="HazeRun Home view showing search, quick filters, Install Custom OS, and one-click Linux downloads" width="900">
 </div>
 
-HazeRun keeps virtual disks, installation media and Android virtual devices in a local library. Browse the bundled catalogue offline, queue downloads when connected and return to **My Virtual Machines** to start a guest. No HazeRun account is required.
+---
 
-## Downloads
+HazeRun is a native **WinUI 3 / .NET 8** desktop virtualization hub for Windows. Browse a curated offline catalogue of **189 operating system entries**, download verified images directly inside the app, tune CPU/RAM/GPU presets for your PC, and manage **QEMU**, **Hyper-V**, and **Android Emulator** guests from a single local library—with **no HazeRun account required**.
 
-| Link | What you get |
+## Screenshots
+
+| Linux Catalogue | Windows Home (In-App Download) |
+| :---: | :---: |
+| ![Linux catalogue with official distro logos and Download & Install buttons](docs/screenshots/linux.png) | ![Windows 11 Home and Windows 10 Home with official Microsoft in-app download](docs/screenshots/windows.png) |
+
+| Android Catalogue | BSD & Unix / Alternative OS |
+| :---: | :---: |
+| ![Android catalogue with official logos and Android devices manager](docs/screenshots/android.png) | ![BSD & Unix and alternative operating systems including FreeBSD, GhostBSD, Haiku, 9front, and KolibriOS](docs/screenshots/bsd-unix.png) |
+
+| Hardware & Performance Presets |
+| :---: |
+| ![Settings Hardware and performance page with Recommended, Maximum Performance, Lower Specification, Eco Mode, and Custom presets](docs/screenshots/settings-hardware.png) |
+
+---
+
+## Features
+
+- **Unified One-Click Experience** — Search and filter across Windows, Linux, Android, BSD & Unix, and alternative systems, then click **Download & Install** with automatic resource defaults.
+- **Built-In Hardware & Performance Presets** — Choose **Recommended**, **Maximum Performance**, **Lower Specification**, **Eco Mode**, or **Custom** in **Settings → Hardware** to automatically scale CPU cores, RAM, disk cache, Android GPU acceleration, and display resolution for your PC—and push changes to existing VMs with **Apply to VMs**.
+- **In-App Windows 10 / 11 Home Flow** — Automatically drives Microsoft's official ISO download selector (English International, 64-bit) behind a clean native progress dialog with live MB/s speed, ETA, **Hide** (continue in background), and **Cancel** (stops and cleans up partial files). Falls back cleanly from Hyper-V to QEMU when Hyper-V is unavailable.
+- **Complete Android Emulator Management** — Downloads official Google SDK tools and **Google Play Store (`google_apis_playstore`)** system images directly into your configured SDK folder (defaulting to `%USERPROFILE%\HazeRun\AndroidSdk`), enables physical PC keyboard input (`hw.keyboard = yes`), includes a **Display resolution** switcher (720p HD up to 2K QHD+ / Tablet 2K) with automatic GPU & window scaling, clears stale AVD lock files automatically, and provides **⋯ → Install APK** with full ABI, build-tools, and `adb` error reporting.
+- **Fast QEMU Virtualization** — Uses Windows Hypervisor Platform (`WHPX`) acceleration when available (with `TCG` fallback), `cache=writeback,aio=threads` disk I/O, and explicit USB HID **keyboard (`usb-kbd`)** and **mouse (`usb-tablet`)** devices.
+- **Custom OS Import** — Click **Install Custom OS** anywhere to bring your own bootable ISO or supported virtual disk image.
+- **Clean Uninstall** — Every VM row has a **⋯** menu with **Uninstall OS** that removes the machine entry, virtual disk/AVD data, and any unused downloaded system image or ISO from disk (leaving images shared with other VMs or Android Studio untouched).
+- **Clean Native UI** — Light and dark themes with dynamic contrast handling, custom accent colors, monochrome Fluent-style sidebar OS icons (`Windows 11`, `Linux Tux`, `Android`, `BSD & Unix`), and distraction-free modals.
+- **Local-First & Offline-Ready** — SQLite-backed library (`%USERPROFILE%\HazeRun\library.db`), bundled offline `catalog.json`, resilient download manager with resume and checksum verification, and zero telemetry accounts.
+
+---
+
+## OS Catalogue
+
+The bundled catalogue ([`src/HazeRun/Data/catalog.json`](src/HazeRun/Data/catalog.json)) contains **189 entries** refreshed on a scheduled workflow:
+
+| Family | Entries | Backend | Notes |
+| --- | ---: | --- | --- |
+| **Linux** | 112 | QEMU (`WHPX` / `TCG`) | Official ISO downloads for AlmaLinux, Alpine, Arch, Artix, CentOS Stream, Debian, Fedora, Ubuntu flavors, and more. Automated disk install is supported for Alpine virtual images. |
+| **Android** | 60 | Android Emulator | Official SDK Manager system images (prefers `google_apis_playstore` where available, falling back to `google_apis` then `default`). Android 11+ `x86_64` Play Store images include built-in ARM translation. |
+| **BSD & Unix** | 15 | QEMU (`WHPX` / `TCG`) | FreeBSD, GhostBSD, NetBSD, OpenBSD, plus alternative systems such as Haiku, 9front, FreeDOS, KolibriOS, and ReactOS. |
+| **Windows** | 2 | Hyper-V / QEMU | Windows 11 Home and Windows 10 Home (`x86_64`). Requires a valid user Windows licence; acquired directly from Microsoft's official download page. |
+
+**Catalogue breakdown by state:** `41` verified downloads · `111` candidates · `34` source-only · `2` Microsoft in-app · `1` SDK meta-entry.
+
+> [!NOTE]
+> Use **Filters** on any catalogue page to toggle experimental or source-only entries, and **Refresh Catalogue** to check for upstream release updates. macOS and iOS are intentionally excluded.
+
+---
+
+## Quick Start
+
+### Downloads
+
+| Option | Details |
 | --- | --- |
-| [GitHub Releases](https://github.com/aryandas079/hazerun/releases) | Published versions and release notes. Look for a signed MSIX matching your Windows architecture. |
-| [Download source ZIP](https://github.com/aryandas079/hazerun/archive/refs/heads/main.zip) | The latest source on `main`. Follow the [build instructions](#build-from-source). |
-| [Windows build artifacts](https://github.com/aryandas079/hazerun/actions/workflows/build.yml) | Open a successful run and select `HazeRun-x64` or `HazeRun-ARM64` under **Artifacts**. These are unsigned development packages. |
+| [**GitHub Releases**](https://github.com/aryandas079/hazerun/releases) | Published versions and release notes. Open a signed MSIX matching your architecture (`x64` or `ARM64`). |
+| [**GitHub Actions Artifacts**](https://github.com/aryandas079/hazerun/actions/workflows/build.yml) | Unsigned development packages (`HazeRun-x64` / `HazeRun-ARM64`) built on every push. |
+| [**Source ZIP**](https://github.com/aryandas079/hazerun/archive/refs/heads/main.zip) | Latest `main` branch source code. See [Build from Source](#build-from-source). |
 
-> [!IMPORTANT]
-> For a packaged installation, open a signed MSIX in Windows App Installer, verify the publisher and choose **Install**. If no signed package is available, use the source build for development. Keep Windows signature checks enabled.
+### Host Requirements
 
-## Quick start
-
-Choose the runtime for the guest you want to run. The architecture on the HazeRun package identifies the **host** build. Guest compatibility also depends on the runtime, CPU and firmware.
-
-| Guest | Prepare on the Windows host |
+| Guest Type | Required Host Components |
 | --- | --- |
-| Linux, BSD, alternative systems and custom ISOs | In **Settings**, select a trusted QEMU folder containing `qemu-system-x86_64.exe`, `qemu-img.exe` and the matching firmware. Some archives also require 7-Zip. |
-| Android | Use Java 17 or later and Android SDK command-line tools. The device workflow uses SDK Manager, the Android Emulator and ADB. Allow space for both the SDK and system image. |
-| Windows Home | Use WebView2 for Microsoft media selection. Prepare QEMU or, for the Windows 11 Hyper-V path, enable Hyper-V on a compatible host. Have a valid Windows licence ready. |
+| **Linux, BSD & Custom ISOs** | Windows 10/11 (`x64` or `ARM64`), trusted QEMU folder (`qemu-system-x86_64.exe`, `qemu-img.exe`, and matching `bios-256k.bin` firmware). WHPX recommended for full speed. |
+| **Android** | Java 17+, Android SDK command-line tools, Platform Tools (`adb`), Emulator, and Build Tools (`aapt` / `apksigner`). Managed directly inside HazeRun under `%USERPROFILE%\HazeRun\AndroidSdk` by default. |
+| **Windows 10 / 11 Home** | Microsoft Edge WebView2 runtime, valid Windows licence, and either Hyper-V (optional, Windows 11) or QEMU. |
 
-### Create your first machine
+### Typical Workflow
 
-1. Open **Linux** and search for **Alpine**. Choose the virtual machine image for the automated installation path.
-2. Select **Download & Install**. Follow the password prompt for the new guest and track progress in **Download Manager**.
-3. When setup finishes, open **My Virtual Machines** and select **Play**.
-4. For your own bootable ISO, choose **Install Custom OS**, select the file and configure the new machine.
+1. Open **Settings → App setup** and run **Complete setup** (or point HazeRun to your existing QEMU / Android SDK folders).
+2. Open **Settings → Hardware**, select **Recommended** or **Maximum Performance**, and click **Apply to VMs**.
+3. Pick an OS from **Home**, **Linux**, **Windows**, **Android**, or **BSD & Unix** and click **Download & Install**—or click **Install Custom OS** for your own ISO.
+4. Track progress in **Download Manager**.
+5. Launch from **My Virtual Machines** with **Play**, or click **⋯** to change display resolution, install APKs, manage disks/snapshots, or **Uninstall OS**.
 
-### Create an Android 11 device
+---
 
-Open **Android**, search for **Android 11** and choose **Download & Install**. Review any SDK prompts. HazeRun uses the API 30 emulator image to create an Android Virtual Device (AVD). Once the device appears in **My Virtual Machines**, select **Play**. The first boot can take longer while Android initializes its data partition.
+## Hardware & Performance
 
-## Guest support
+HazeRun automatically computes safe defaults from your PC's CPU threads and available memory so guests stay responsive without starving Windows:
 
-| Catalogue | Examples | What happens after download |
-| --- | --- | --- |
-| Windows | Windows 10 Home and Windows 11 Home, x64 | Select Microsoft media in the app. Start the VM, choose Home if prompted and complete Windows Setup. |
-| Linux | Alpine, Debian, Fedora, Ubuntu | Supported Alpine virtual media can install automatically to a new disk. Most other images boot a live environment or installer. |
-| Android | Android 11 and other available SDK images | SDK Manager installs the image and HazeRun creates an emulator device. |
-| BSD & Unix | FreeBSD, NetBSD, OpenBSD | Boot the installation media and follow the guest installer. |
-| Alternative systems | Haiku, FreeDOS, ReactOS | Open **BSD & Unix** and use **Filters** to find alternative systems. Boot and installation steps vary by image. |
+| Preset | CPU Allocation | RAM Allocation | Disk Limit | Disk Cache | Android GPU / Res |
+| --- | --- | --- | ---: | --- | --- |
+| **Recommended** | ~50% of cores (2–6) | ~45% free RAM (2–6 GB) | 64 GB | `writeback` | `auto` · 1080×1920 |
+| **Maximum Performance** | ~75% of cores (2–8) | Free RAM minus 1.5 GB (3–8 GB) | 128 GB | `writeback` | `auto` · 1080×1920 |
+| **Lower Specification** | Up to 2 cores | 2 GB | 32 GB | `writeback` | `auto` · 720×1280 |
+| **Eco Mode** | ~25% of cores (1–2) | 2 GB | 32 GB | `writeback` | `auto` · 720×1280 |
+| **Custom** | User-selected | User-selected | 16–512 GB | `writeback` / `writethrough` / `none` | `auto` / `host` / `angle_indirect` / `swiftshader_indirect` |
 
-**Download & Install** prepares the machine. For interactive media, the first **Play** opens the guest installer. After installation, eject the ISO if the machine keeps returning to setup. For QEMU guests, the library also offers disk management features such as snapshots, cloning and QCOW2 export.
+All Android AVDs also automatically receive `hw.keyboard = yes`, `showDeviceFrame = no`, and `-no-boot-anim -no-metrics` for faster boot and full physical keyboard support.
 
-**Catalogue availability** depends on the upstream publisher and the available image format. Clear **Show only available downloads** under **Filters** to see additional records. **Refresh Catalogue** checks for updated media. An entry in the catalogue alone does not guarantee a working download or a tested guest boot.
+---
 
 ## Architecture
 
 ```mermaid
 flowchart TD
-    UI["WinUI 3 desktop app"] --> Catalog["Catalogue and host checks"]
-    Bundled["Bundled catalog.json"] --> Catalog
-    Catalog --> Transfer["Download Manager"]
-    Transfer --> Media["ISO and archive handling"]
-    Transfer --> SDK["Android SDK Manager"]
-    Media --> Setup["Machine setup"]
-    Local["Custom ISO"] --> Setup
-    Setup --> Library["Local machine library"]
-    SDK --> AVD["Android virtual device"]
-    AVD --> Library
-    Library <--> DB[("SQLite")]
-    UI --> Play["Play"]
-    Library --> Play
-    Play --> QEMU["QEMU"]
-    Play --> HyperV["Hyper-V"]
-    Play --> Emulator["Android Emulator"]
+    UI["WinUI 3 Desktop App (src/HazeRun)"] --> Core["HazeRun.Core"]
+    Core --> Catalog["Catalog & Allowlist (catalog.json)"]
+    Core --> Transfers["Download Manager (Resume + Integrity)"]
+    Core --> WindowsFlow["In-App Microsoft ISO Flow (WebView2)"]
+    Core --> AndroidMgr["Android SDK & AVD Manager"]
+    Core --> VMs["VM Runtime & Lifecycle"]
+    Core --> DB[("SQLite Library (library.db)")]
+    VMs --> QEMU["QEMU (WHPX / TCG, usb-kbd + usb-tablet)"]
+    VMs --> HyperV["Hyper-V (Optional Win11 Path)"]
+    AndroidMgr --> Emulator["Android Emulator + ADB"]
 ```
 
-The [desktop project](src/HazeRun) owns navigation, settings and packaging. [HazeRun.Core](src/HazeRun.Core) handles catalogue parsing, transfers, persistence and runtime selection. QEMU can use Windows Hypervisor Platform acceleration or software emulation. The Windows 11 Hyper-V path uses a Generation 2 machine with Secure Boot and a virtual TPM when host checks pass.
-
-### Repository layout
+### Repository Layout
 
 ```text
-HazeRun/
+hazerun/
 ├── .github/workflows/
-│   ├── build.yml                 # Checks and Windows packages
-│   └── catalog.yml               # Scheduled catalogue refresh
-├── HazeRun.sln
+│   ├── build.yml                 # Automated checks and MSIX builds
+│   └── catalog.yml               # Scheduled OS catalogue refresh
+├── docs/
+│   ├── screenshots/              # Verified README screenshots
+│   ├── FIX-VALIDATION.md
+│   ├── TESTING.md
+│   └── VALIDATION.md
+├── guest/
+│   └── hazerun.py                # Optional paired guest helper (TLS + DPAPI)
 ├── src/
-│   ├── Directory.Build.props     # Shared build settings
+│   ├── Directory.Build.props     # Shared build & package version settings
 │   ├── HazeRun/
-│   │   ├── Assets/               # App icon and platform artwork
-│   │   ├── Data/catalog.json     # Offline catalogue
-│   │   ├── Scripts/HyperV.ps1    # Hyper-V operations
-│   │   ├── MainWindow.xaml       # Desktop navigation and views
+│   │   ├── Assets/               # App icon and official OS logos
+│   │   ├── Data/catalog.json     # Offline allowlisted OS catalogue
+│   │   ├── Scripts/HyperV.ps1    # Optional Hyper-V management script
+│   │   ├── MainWindow*.cs/.xaml  # Navigation, Library, Machines, Windows, Settings
+│   │   ├── SettingsView.*        # Appearance, Setup, Hardware presets, Maintenance
 │   │   └── Package.appxmanifest  # MSIX identity and capabilities
 │   └── HazeRun.Core/
-│       ├── Catalog.cs            # Catalogue model and selection
-│       ├── Transfers.cs          # Download handling
-│       ├── AndroidDownload.cs    # SDK image workflow
-│       ├── Library.cs            # SQLite persistence
-│       └── Virtualization.cs     # VM runtime integration
-├── guest/hazerun.py              # Optional guest helper
+│       ├── Android.cs            # SDK/AVD lifecycle, resolution, APK install, cleanup
+│       ├── AndroidDownload.cs    # Official Google repository size/feed lookup
+│       ├── Catalog.cs            # Catalogue schema, reconciliation, filtering
+│       ├── Diagnostics.cs        # Redacted error reporting and event log
+│       ├── Library.cs            # Native winsqlite3 persistence
+│       ├── Session.cs            # Preferences, HardwareProfile, session state
+│       ├── Transfers.cs          # Resumable, checksum-verified downloads
+│       └── Virtualization.cs     # QEMU process, disk, snapshot, and HID config
 ├── tests/
-│   ├── HazeRun.Checks/           # .NET checks and catalogue tooling
-│   ├── guest.py                  # Guest helper checks
-│   └── package.py                # MSIX inspection
-├── tools/                        # Maintenance scripts
-├── docs/                         # Testing and validation notes
+│   ├── HazeRun.Checks/           # 68 automated C# core checks
+│   ├── activation.ps1            # Installed MSIX smoke/activation check
+│   ├── catalog-ui.ps1            # End-to-end UI catalogue test
+│   ├── guest.py                  # Guest helper tests
+│   └── package.py                # MSIX manifest/content inspection
+├── tools/
+│   └── generate_catalog.py       # Catalogue generator from allowlist
+├── HazeRun.sln
 └── LICENSE
 ```
 
-## Data and backups
+---
 
-The default data root is `%USERPROFILE%\HazeRun`. Set `HAZERUN_HOME` before launching the app to use a different root. Keep track of any custom machine folder selected in Settings.
+## Build from Source
 
-- `library.db` stores library records. Keep a copy with the corresponding machine files.
-- `Machines` holds machine data by default. Downloaded installation media uses the configured machine folder’s `Images` directory.
-- `AndroidSdk` is the default managed SDK location. Check your configured SDK and AVD paths before moving devices.
+### Prerequisites
 
-Shut down guests, finish transfers and close HazeRun before copying the data root and any external machine folders. Include virtual disks and snapshot chains. A database backup alone cannot restore a guest disk. Protect backups as sensitive data.
+- Windows 10/11 (x64 or ARM64)
+- Visual Studio 2022/2026 with **.NET Desktop Development** and **Windows App SDK / WinUI 3** workloads
+- .NET 8 SDK
 
-## Build from source
-
-Use a Windows development machine with Visual Studio, MSBuild, the Windows App SDK / WinUI development tools, MSIX packaging support and the .NET 8 SDK. Install Python 3 for the helper and package checks.
-
-In Developer PowerShell, clone the repository or open the extracted source directory.
+### Run Core Checks
 
 ```powershell
-git clone https://github.com/aryandas079/hazerun.git
-Set-Location hazerun
-dotnet restore HazeRun.sln --locked-mode -p:Platform=x64
-dotnet build HazeRun.sln -c Release -p:Platform=x64 --no-restore
+dotnet run --project tests\HazeRun.Checks\HazeRun.Checks.csproj -c Release
 ```
 
-For local debugging, open `HazeRun.sln` in Visual Studio, select the HazeRun desktop project and choose the matching target platform. For ARM64 builds, replace `x64` with `ARM64` throughout the build and package commands.
-
-<details>
-<summary><strong>Build and inspect an unsigned MSIX</strong></summary>
+### Build Unsigned MSIX (`x64`)
 
 ```powershell
-msbuild src/HazeRun/HazeRun.csproj /restore /p:RestoreLockedMode=true /p:Platform=x64 /p:Configuration=Release /p:GenerateAppxPackageOnBuild=true /p:AppxBundle=Never /p:AppxPackageSigningEnabled=false /p:UapAppxPackageBuildMode=SideloadOnly
-python -B tests/package.py x64
+msbuild src\HazeRun\HazeRun.csproj `
+  /t:Build `
+  /p:Configuration=Release `
+  /p:Platform=x64 `
+  /p:AppxPackageSigningEnabled=false `
+  /p:GenerateAppxPackageOnBuild=true `
+  /p:UapAppxPackageBuildMode=SideloadOnly `
+  /p:AppxBundle=Never
 ```
 
-Look under `src/HazeRun/AppPackages` for the package output. Distribution requires a separate signing step with a certificate matching the manifest publisher.
+Replace `x64` with `ARM64` for ARM64 builds. See [docs/TESTING.md](docs/TESTING.md) and [docs/VALIDATION.md](docs/VALIDATION.md) for signing, installation verification, and test procedures.
 
-</details>
+---
 
-### Tests and catalogue maintenance
+## Security & Licensing
 
-Run the following checks from the repository root on Windows.
+- **No unauthorized redistribution** — HazeRun never bundles proprietary OS images or unauthorized Google Mobile Services. Windows images are acquired directly from Microsoft's official servers with your own licence, and Android Play Store images are fetched directly from Google's official SDK repository after licence acceptance.
+- **No activation or security bypasses** — Windows activation, publisher terms, and CAPTCHA/verification flows are never circumvented.
+- **Integrity & isolation** — Downloads enforce HTTPS, publisher domain allowlists, SHA-256/SHA-512 verification, safe archive extraction (zip-slip protection), path-traversal guards, redacted diagnostic logs, and DPAPI-protected guest helper pairing secrets.
+- **No silent host modifications** — HazeRun does not disable Windows security features, install kernel drivers, or modify boot configuration automatically.
 
-```powershell
-dotnet run --project tests/HazeRun.Checks -c Release
-python -B tests/guest.py
-python -B tests/recovery.py
-python -B tests/tls.py
-```
+### Third-Party Artwork & Notices
 
-The [catalogue workflow](.github/workflows/catalog.yml) produces a metadata artifact for review. To generate a separate candidate locally, run the following command.
+Operating system names and logos remain the trademarks of their respective owners. Third-party notices are maintained in [`src/HazeRun/Data/NOTICES.md`](src/HazeRun/Data/NOTICES.md).
 
-```powershell
-dotnet run --project tests/HazeRun.Checks -c Release -- refresh-catalog out/catalog.json
-```
-
-Review the changes before updating the bundled catalogue. Use the [testing guide](docs/TESTING.md) for manual checks and consult the [validation notes](docs/FIX-VALIDATION.md) for historical test coverage.
+---
 
 ## Troubleshooting
 
-| Symptom | What to check |
-| --- | --- |
-| Android 11 stalls or reports an unavailable image | Check the configured SDK folder, Java version, SDK Manager prompts, free space and access to Google’s image repository. Verify API 30 is installed in the same SDK HazeRun uses. |
-| A download is missing or fails | Refresh the catalogue, inspect the transfer error and check the destination drive. Resume a paused ISO transfer in Download Manager. If the publisher has moved the image, use a verified local ISO. |
-| A guest starts slowly | Check CPU virtualization in firmware and Windows Hypervisor Platform availability. Software emulation can be considerably slower. |
-| Windows 11 reports unsupported hardware | Check the guest’s CPU, memory, disk, Secure Boot and TPM configuration. Review Hyper-V availability on the host. |
-| A machine disappears after changing folders | Recheck `HAZERUN_HOME` and the machine folder before creating another disk. The previous library may still be in its original location. |
+- **ARM-only APK fails on Android 9:** Older `x86_64` images lack ARM translation. Install **Android 11 or newer** from the **Android** tab—HazeRun selects official `google_apis_playstore` images with built-in ARM translation and Google Play Store.
+- **Android window appears black or off-screen after changing resolution:** Update to `1.0.37.0+` or re-apply a resolution under **My Virtual Machines → ⋯ → Display resolution**. HazeRun enforces `hw.gpu.enabled=yes`, disables oversized device bezels, resets window position/scale, and performs a clean cold boot.
+- **VM feels sluggish:** Open **Settings → Hardware**, pick **Maximum Performance** (or **Recommended**), and click **Apply to VMs**. Restart any running VM for changes to take effect.
+- **Android won't start after a forced close:** HazeRun automatically cleans stale `hardware-qemu.ini.lock` and `multiinstance.lock` files before launch when no live `qemu` process owns them.
+- **QEMU or Android Build Tools missing:** Use **Settings → App setup → Complete setup**, or point **Settings** to your existing QEMU / Android SDK folders.
 
-## Contributing
-
-[Report a problem](https://github.com/aryandas079/hazerun/issues) with the HazeRun version, Windows build, host architecture, guest image, runtime and steps to reproduce. Remove personal paths, tokens, pairing secrets and signed download URLs from logs.
-
-For a pull request, describe the user-visible change, list the checks you ran and include screenshots for interface changes. For catalogue changes, include the publisher’s source and distinguish a verified download from a tested boot.
+---
 
 ## License
 
-HazeRun is distributed under the [Apache License 2.0](LICENSE). Guest operating systems, SDKs, firmware and third-party runtimes retain their own licences. Windows installation media requires a valid Windows licence.
+Licensed under the [Apache License 2.0](LICENSE).
