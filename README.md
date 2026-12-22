@@ -1,5 +1,5 @@
 <div align="center">
-  <img src="src/HazeRun/Assets/AppIcon.png" width="112" height="112" alt="HazeRun logo">
+  <img src="src/HazeRun/Assets/Square44x44Logo.targetsize-256_altform-unplated.png" width="112" height="112" alt="HazeRun logo">
   <h1>HazeRun</h1>
   <p>Download operating systems, create virtual machines and launch Android devices from one Windows desktop app.</p>
 
