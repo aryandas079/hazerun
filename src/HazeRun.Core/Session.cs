@@ -6,7 +6,7 @@ public record Preferences(string Runtime, string Storage, string Sdk, Limits Cap
 {
     public static Preferences Defaults(string root)
     {
-        var sdk = Environment.GetEnvironmentVariable("ANDROID_HOME") ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "AppData", "Local", "Android", "Sdk");
+        var sdk = Path.Combine(root, "AndroidSdk");
         return new("", Path.Combine(root, "Machines"), sdk, new(8192, Math.Max(1, Environment.ProcessorCount - 1), 64));
     }
 }
