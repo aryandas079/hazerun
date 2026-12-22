@@ -7,20 +7,19 @@
   IgnorableNamespaces="uap rescap">
 
   <Identity
-    Name="AryanDas.HazeRun"
-    Publisher="CN=Aryan Das"
-    Version="1.0.38.0" />
+    Name="aryandas.HazeRun"
+    Publisher="CN=9FA4E46E-AD2E-4E91-9066-830E5AA934BC"
+    Version="1.0.39.0" />
 
   <mp:PhoneIdentity PhoneProductId="d83a4d3f-3a57-4f8b-90a2-0f8f8c4f1c9a" PhonePublisherId="00000000-0000-0000-0000-000000000000"/>
 
   <Properties>
     <DisplayName>HazeRun</DisplayName>
-    <PublisherDisplayName>Aryan Das</PublisherDisplayName>
+    <PublisherDisplayName>aryandas</PublisherDisplayName>
     <Logo>Assets\StoreLogo.png</Logo>
   </Properties>
 
   <Dependencies>
-    <TargetDeviceFamily Name="Windows.Universal" MinVersion="10.0.17763.0" MaxVersionTested="10.0.26100.0" />
     <TargetDeviceFamily Name="Windows.Desktop" MinVersion="10.0.17763.0" MaxVersionTested="10.0.26100.0" />
   </Dependencies>
 
@@ -34,7 +33,7 @@
       EntryPoint="$targetentrypoint$">
       <uap:VisualElements
         DisplayName="HazeRun"
-        Description="HazeRun — a clean WinUI 3 desktop app"
+        Description="Download operating systems, run virtual machines, and launch Android devices from one modern Windows desktop app."
         BackgroundColor="#FFFFFF"
         Square150x150Logo="Assets\Square150x150Logo.png"
         Square44x44Logo="Assets\Square44x44Logo.png">
