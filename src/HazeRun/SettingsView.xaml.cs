@@ -18,6 +18,7 @@ public sealed partial class SettingsView : UserControl
         ("all", "All"),
         ("appearance", "Appearance"),
         ("setup", "App setup"),
+        ("hardware", "Hardware"),
         ("os", "Operating systems"),
         ("connections", "Connections"),
         ("maintenance", "Maintenance")
@@ -54,6 +55,7 @@ public sealed partial class SettingsView : UserControl
         _host = host;
         BuildAppearanceControls();
         BuildSetupRows();
+        BuildHardwareSection();
         BuildOsRows();
         BuildConnectionRows();
         BuildMaintenanceRows();
@@ -70,6 +72,7 @@ public sealed partial class SettingsView : UserControl
         {
             BuildAppearanceControls();
             BuildSetupRows();
+            BuildHardwareSection();
             BuildOsRows();
             BuildConnectionRows();
             BuildMaintenanceRows();
@@ -535,6 +538,124 @@ public sealed partial class SettingsView : UserControl
         container.Children.Add(grid);
     }
 
+    private void BuildHardwareSection()
+    {
+        if (_host == null) return;
+        bool dark = _host.IsDarkTheme;
+        var hw = _host.Session.Hardware;
+        HardwareSummaryText.Text = $"{hw.Preset} · {hw.Summary}";
+        HardwareSummaryText.Foreground = MainWindow.Solid(dark ? Windows.UI.Color.FromArgb(190, 255, 255, 255) : Windows.UI.Color.FromArgb(180, 0, 0, 0));
+
+        var accent = (Brush)Application.Current.Resources["LibraryAccent"];
+        var accentFg = (Brush)Application.Current.Resources["LibraryAccentForeground"];
+        var unselectedBg = MainWindow.Solid(dark ? Windows.UI.Color.FromArgb(24, 255, 255, 255) : Windows.UI.Color.FromArgb(14, 0, 0, 0));
+        var unselectedFg = MainWindow.Solid(dark ? Colors.White : Windows.UI.Color.FromArgb(225, 0, 0, 0));
+        var unselectedBorder = MainWindow.Solid(dark ? Windows.UI.Color.FromArgb(40, 255, 255, 255) : Windows.UI.Color.FromArgb(28, 0, 0, 0));
+
+        HardwarePresetBar.Children.Clear();
+        foreach (var preset in HardwareProfile.Presets)
+        {
+            bool selected = string.Equals(hw.Preset, preset, StringComparison.OrdinalIgnoreCase);
+            var btn = new Button
+            {
+                Content = preset,
+                CornerRadius = new CornerRadius(8),
+                Padding = new Thickness(14, 7, 14, 7),
+                FontSize = 12.5,
+                Background = selected ? accent : unselectedBg,
+                Foreground = selected ? accentFg : unselectedFg,
+                BorderBrush = selected ? accent : unselectedBorder,
+                BorderThickness = new Thickness(1),
+                FontWeight = selected ? FontWeights.SemiBold : FontWeights.Normal
+            };
+            btn.Click += async (_, _) =>
+            {
+                if (_host == null) return;
+                if (preset == "Custom") { await EditCustomHardwareAsync(); return; }
+                var next = HardwareProfile.ForPreset(preset, Environment.ProcessorCount, _host.Session.HostInfo.FreeRam);
+                _host.Session.SaveHardware(next);
+                BuildHardwareSection();
+                ShowStatus($"Preset set to {preset}: {next.Summary}. Click \"Apply to VMs\" to update existing VMs.", InfoBarSeverity.Success);
+            };
+            HardwarePresetBar.Children.Add(btn);
+        }
+
+        HardwareRows.Children.Clear();
+        AddSettingRow(HardwareRows, "\uE950", "CPU cores", $"Allocated to Android and new QEMU virtual machines ({hw.Cores} of {Environment.ProcessorCount} threads).", new TextBlock { Text = $"{hw.Cores} cores", VerticalAlignment = VerticalAlignment.Center, FontWeight = FontWeights.SemiBold, Foreground = unselectedFg }, "cpu cores processor performance");
+        AddSettingRow(HardwareRows, "\uE964", "Memory (RAM)", $"Target RAM per VM while keeping headroom for Windows ({hw.RamMb:N0} MB).", new TextBlock { Text = $"{hw.RamMb:N0} MB", VerticalAlignment = VerticalAlignment.Center, FontWeight = FontWeights.SemiBold, Foreground = unselectedFg }, "ram memory performance");
+        AddSettingRow(HardwareRows, "\uE7F8", "Android GPU & resolution", $"Renderer: {hw.AndroidGpu} · Default display: {hw.AndroidWidth}×{hw.AndroidHeight} @ {hw.AndroidDensity} dpi.", new TextBlock { Text = $"{hw.AndroidGpu} · {hw.AndroidWidth}×{hw.AndroidHeight}", VerticalAlignment = VerticalAlignment.Center, FontWeight = FontWeights.SemiBold, Foreground = unselectedFg }, "gpu graphics resolution android");
+        AddSettingRow(HardwareRows, "\uEDA2", "Storage & cache", $"Per-VM disk limit: {hw.DiskGb} GB · QEMU disk cache: {hw.DiskCache}.", new TextBlock { Text = $"{hw.DiskGb} GB · {hw.DiskCache}", VerticalAlignment = VerticalAlignment.Center, FontWeight = FontWeights.SemiBold, Foreground = unselectedFg }, "disk storage cache writeback");
+    }
+
+    private async void EditCustomHardware_Click(object sender, RoutedEventArgs e) => await EditCustomHardwareAsync();
+
+    private async Task EditCustomHardwareAsync()
+    {
+        if (_host == null) return;
+        var hw = _host.Session.Hardware;
+        var maxCpu = Math.Max(1, Environment.ProcessorCount);
+        var maxRam = Math.Max(2048, _host.Session.HostInfo.FreeRam - 512);
+        var cpu = new NumberBox { Header = $"CPU cores (1–{maxCpu})", Value = Math.Clamp(hw.Cores, 1, maxCpu), Minimum = 1, Maximum = maxCpu, SpinButtonPlacementMode = NumberBoxSpinButtonPlacementMode.Inline };
+        var ram = new NumberBox { Header = $"Memory MB (1024–{maxRam})", Value = Math.Clamp(hw.RamMb, 1024, maxRam), Minimum = 1024, Maximum = maxRam, SmallChange = 512, SpinButtonPlacementMode = NumberBoxSpinButtonPlacementMode.Inline };
+        var disk = new NumberBox { Header = "Disk limit GB (16–512)", Value = Math.Clamp(hw.DiskGb, 16, 512), Minimum = 16, Maximum = 512, SmallChange = 16, SpinButtonPlacementMode = NumberBoxSpinButtonPlacementMode.Inline };
+        var cache = new ComboBox { Header = "QEMU disk cache", HorizontalAlignment = HorizontalAlignment.Stretch };
+        foreach (var c in new[] { "writeback", "writethrough", "none" }) cache.Items.Add(c);
+        cache.SelectedItem = hw.DiskCache;
+        var gpu = new ComboBox { Header = "Android GPU acceleration", HorizontalAlignment = HorizontalAlignment.Stretch };
+        foreach (var g in new[] { "auto", "host", "angle_indirect", "swiftshader_indirect" }) gpu.Items.Add(g);
+        gpu.SelectedItem = hw.AndroidGpu;
+        var res = new ComboBox { Header = "Android default resolution", HorizontalAlignment = HorizontalAlignment.Stretch };
+        foreach (var r in Android.Resolutions) res.Items.Add(r.Label);
+        var matchIdx = Array.FindIndex(Android.Resolutions, r => r.Width == hw.AndroidWidth && r.Height == hw.AndroidHeight);
+        res.SelectedIndex = matchIdx >= 0 ? matchIdx : 1;
+
+        var dialog = new ContentDialog
+        {
+            XamlRoot = XamlRoot,
+            Title = "Custom hardware profile",
+            Content = new StackPanel { Spacing = 10, Children = { cpu, ram, disk, cache, gpu, res } },
+            PrimaryButtonText = "Save",
+            CloseButtonText = "Cancel",
+            DefaultButton = ContentDialogButton.Primary
+        };
+        if (await dialog.ShowAsync() != ContentDialogResult.Primary) return;
+        var chosenRes = Android.Resolutions[Math.Max(0, res.SelectedIndex)];
+        var custom = new HardwareProfile(
+            "Custom",
+            (int)Math.Clamp(double.IsNaN(cpu.Value) ? hw.Cores : cpu.Value, 1, maxCpu),
+            (int)Math.Clamp(double.IsNaN(ram.Value) ? hw.RamMb : ram.Value, 1024, maxRam),
+            (int)Math.Clamp(double.IsNaN(disk.Value) ? hw.DiskGb : disk.Value, 16, 512),
+            (string?)cache.SelectedItem ?? "writeback",
+            (string?)gpu.SelectedItem ?? "auto",
+            chosenRes.Width, chosenRes.Height, chosenRes.Density);
+        _host.Session.SaveHardware(custom);
+        BuildHardwareSection();
+        ShowStatus($"Saved Custom profile: {custom.Summary}. Click \"Apply to VMs\" to update existing VMs.", InfoBarSeverity.Success);
+    }
+
+    private void ApplyHardwareVms_Click(object sender, RoutedEventArgs e)
+    {
+        if (_host == null) return;
+        var hw = _host.Session.Hardware;
+        int updated = 0;
+        foreach (var id in _host.Session.Db.Ids("avd"))
+        {
+            try { Android.ApplyHardware(id, hw); updated++; } catch { }
+        }
+        foreach (var m in _host.Session.Machines.List().Where(x => !x.Active))
+        {
+            try
+            {
+                _host.Session.Machines.Change(m.Id, new(Math.Min(hw.RamMb, Math.Max(256, _host.Session.HostInfo.FreeRam - 768)), Math.Min(hw.Cores, Environment.ProcessorCount), m.Resources.Disk), false, m.Tcg);
+                updated++;
+            }
+            catch { }
+        }
+        ShowStatus(updated > 0
+            ? $"Applied {hw.Preset} profile to {updated} installed VM(s). Restart any running VM to take effect."
+            : $"Saved {hw.Preset} profile for future VMs.", InfoBarSeverity.Success);
+    }
+
     private void ApplyFilter()
     {
         var query = FilterBox.Text?.Trim().ToLowerInvariant() ?? string.Empty;
@@ -542,6 +663,7 @@ public sealed partial class SettingsView : UserControl
         {
             (AppearanceSection, [AppearanceRows]),
             (SetupSection, [SetupRows]),
+            (HardwareSection, [HardwareRows]),
             (OsSection, [OsRows]),
             (ConnectionsSection, [ConnectionRows]),
             (MaintenanceSection, [MaintenanceRows])
@@ -570,7 +692,8 @@ public sealed partial class SettingsView : UserControl
             }
 
             bool sectionMatches = tag.Contains(query) ||
-                (tag == "appearance" && "theme accent color light dark windows backdrop mica acrylic".Contains(query));
+                (tag == "appearance" && "theme accent color light dark windows backdrop mica acrylic".Contains(query)) ||
+                (tag == "hardware" && "performance preset cpu ram memory gpu cache eco maximum recommended lower custom resolution speed lag".Contains(query));
 
             int matchingRows = 0;
             foreach (var rc in rowContainers)
@@ -688,6 +811,7 @@ public sealed partial class SettingsView : UserControl
         SyncAppearanceUi();
         BuildAppearanceControls();
         BuildSetupRows();
+        BuildHardwareSection();
         BuildOsRows();
         BuildConnectionRows();
         BuildMaintenanceRows();

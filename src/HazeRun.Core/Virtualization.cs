@@ -297,13 +297,14 @@ public sealed class Machines(Library db, string runtime, string storage, Limits 
         }
         Forget(m, !disk && m.FileId != null);
     }
-    public static string[] Arguments(Machine m, bool whpx, int? pairPort = null)
+    public static string[] Arguments(Machine m, bool whpx, int? pairPort = null, string diskCache = "writeback")
     {
-        List<string> args = ["-name","HazeRun-"+m.Id,"-machine","pc","-accel",whpx?"whpx":"tcg",
+        var cache = diskCache is "writeback" or "writethrough" or "none" ? diskCache : "writeback";
+        List<string> args = ["-name",m.Name + " - HazeRun","-machine","pc","-accel",whpx?"whpx":"tcg",
             "-cpu",whpx?"qemu64":"max","-m",m.Resources.Ram.ToString(),"-smp",m.Resources.Cores.ToString(),
             "-qmp","stdio","-monitor","none","-serial","none","-nic",m.Nat?"user,model=e1000"+(pairPort.HasValue?$",hostfwd=tcp:127.0.0.1:{pairPort}-:19967":""):"none",
-            "-usb","-device","usb-tablet","-vga","std","-boot",m.Iso==null?"order=c":"order=cd"];
-        if (File.Exists(m.Disk)) args.AddRange(["-drive", "file=" + m.Disk.Replace(",", ",,") + ",format=qcow2,if=ide"]);
+            "-usb","-device","usb-tablet","-device","usb-kbd","-vga","std","-boot",m.Iso==null?"order=c":"order=cd"];
+        if (File.Exists(m.Disk)) args.AddRange(["-drive", "file=" + m.Disk.Replace(",", ",,") + $",format=qcow2,if=ide,cache={cache},aio=threads"]);
         if (m.Iso != null) args.AddRange(["-drive", "file=" + m.Iso.Replace(",", ",,") + ",media=cdrom,readonly=on,format=raw,if=ide,index=2"]);
         return args.ToArray();
     }
@@ -341,6 +342,17 @@ public sealed class Machines(Library db, string runtime, string storage, Limits 
     }
     [DllImport("user32.dll")] static extern bool ShowWindowAsync(IntPtr hwnd, int command);
     [DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr hwnd);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern bool SetWindowText(IntPtr hwnd, string text);
+    public static void SetTitle(Process process, string title)
+    {
+        try
+        {
+            process.Refresh();
+            var hwnd = process.MainWindowHandle;
+            if (hwnd != IntPtr.Zero) SetWindowText(hwnd, title);
+        }
+        catch { }
+    }
     public static void Focus(Process process)
     {
         process.Refresh();
@@ -390,7 +402,8 @@ public sealed class Machines(Library db, string runtime, string storage, Limits 
             using var media = m.Iso == null ? null : File.OpenRead(m.Iso);
             if (m.Verified != null && m.Iso != null) await IsoArchive.VerifyAttached(m.Iso, m.Verified, m.ExtractedSha256, default);
             if (m.FileId != null) Owned(m);
-            var info = Tools.Start(Engine, Arguments(m, whpx, db.Get<Pairing>("pair", id) is { Certificate: not null } pair ? pair.Port : null));
+            var hwCache = db.Get<HardwareProfile>("settings", "hardware")?.DiskCache ?? "writeback";
+            var info = Tools.Start(Engine, Arguments(m, whpx, db.Get<Pairing>("pair", id) is { Certificate: not null } pair ? pair.Port : null, hwCache));
             info.RedirectStandardInput = info.RedirectStandardOutput = info.RedirectStandardError = true;
             info.WorkingDirectory = runtime;
             p = Process.Start(info)!;

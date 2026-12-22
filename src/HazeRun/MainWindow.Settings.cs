@@ -10,6 +10,7 @@ namespace HazeRun;
 
 public sealed partial class MainWindow
 {
+    internal Session Session => S;
     internal void Save(Preferences settings)
     {
         S.Db.Save("settings", "host", settings);
@@ -137,6 +138,14 @@ public sealed partial class MainWindow
             var missing = new List<string>();
             if (!File.Exists(S.Android.Adb)) missing.Add("platform-tools");
             if (!File.Exists(S.Android.Emulator)) missing.Add("emulator");
+            if (!S.Android.HasBuildTools)
+            {
+                try
+                {
+                    if (await S.Android.LatestBuildTools(Token) is { } bt) missing.Add(bt);
+                }
+                catch (Exception ex) when (!Token.IsCancellationRequested && ex is IOException or TimeoutException) { }
+            }
             if (missing.Count > 0)
             {
                 if (!await Confirm("Install Android runtime",

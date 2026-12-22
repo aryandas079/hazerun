@@ -2,6 +2,71 @@ using System.Diagnostics;
 
 namespace HazeRun.Core;
 
+public sealed record HardwareProfile(
+    string Preset,
+    int Cores,
+    int RamMb,
+    int DiskGb,
+    string DiskCache,
+    string AndroidGpu,
+    int AndroidWidth,
+    int AndroidHeight,
+    int AndroidDensity)
+{
+    public static readonly string[] Presets =
+    [
+        "Recommended",
+        "Maximum Performance",
+        "Lower Specification",
+        "Eco Mode",
+        "Custom"
+    ];
+
+    public static HardwareProfile ForPreset(string preset, int hostCpu, int hostFreeRamMb)
+    {
+        var safeCpu = Math.Max(1, hostCpu);
+        var safeFree = Math.Max(2048, hostFreeRamMb);
+        return preset switch
+        {
+            "Maximum Performance" => new(
+                preset,
+                Math.Clamp(safeCpu * 3 / 4, 2, Math.Max(2, Math.Min(8, safeCpu - 1))),
+                Math.Clamp((safeFree - 1536) / 512 * 512, 3072, 8192),
+                128,
+                "writeback",
+                "auto",
+                1080, 1920, 420),
+            "Lower Specification" => new(
+                preset,
+                Math.Min(2, safeCpu),
+                2048,
+                32,
+                "writeback",
+                "auto",
+                720, 1280, 320),
+            "Eco Mode" => new(
+                preset,
+                Math.Clamp(safeCpu / 4, 1, 2),
+                2048,
+                32,
+                "writeback",
+                "auto",
+                720, 1280, 320),
+            _ => new(
+                "Recommended",
+                Math.Clamp(safeCpu / 2, 2, 6),
+                Math.Clamp(safeFree * 45 / 100 / 512 * 512, 2048, 6144),
+                64,
+                "writeback",
+                "auto",
+                1080, 1920, 420)
+        };
+    }
+
+    public string Summary =>
+        $"{Cores} CPUs · {RamMb:N0} MB RAM · {DiskGb} GB disk · {AndroidGpu} GPU · {DiskCache} cache · {AndroidWidth}×{AndroidHeight}";
+}
+
 public record Preferences(string Runtime, string Storage, string Sdk, Limits Cap, string Viewer = "")
 {
     public static Preferences Defaults(string root)
@@ -28,6 +93,19 @@ public sealed class Session(Library db)
 {
     public Library Db => db;
     public Preferences Config => db.Get<Preferences>("settings", "host") ?? Preferences.Defaults(db.Root);
+    public HardwareProfile Hardware => db.Get<HardwareProfile>("settings", "hardware")
+        ?? HardwareProfile.ForPreset("Recommended", Environment.ProcessorCount, HostInfo.FreeRam);
+    public void SaveHardware(HardwareProfile profile)
+    {
+        db.Save("settings", "hardware", profile);
+        var current = Config;
+        db.Save("settings", "host", current with
+        {
+            Cap = new(Math.Max(profile.RamMb, current.Cap.Ram > profile.RamMb ? current.Cap.Ram : profile.RamMb),
+                Math.Max(profile.Cores, 1),
+                Math.Max(profile.DiskGb, 8))
+        });
+    }
     public Machines Machines { get { var p = Config; return new(db, p.Runtime, p.Storage, p.Cap); } }
     public Android Android => new(Config.Sdk, library: db);
     public Applications Apps => new(Android, Machines, db);

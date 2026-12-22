@@ -201,6 +201,31 @@
                 </Border>
             </StackPanel>
 
+            <!-- 2.5 Hardware & Performance -->
+            <StackPanel x:Name="HardwareSection" Spacing="10" Tag="hardware">
+                <TextBlock Text="Hardware and performance" Style="{StaticResource SectionTitle}" />
+                <Border Style="{StaticResource CardSurface}" Padding="16">
+                    <StackPanel Spacing="12">
+                        <Grid ColumnDefinitions="*,Auto" ColumnSpacing="12">
+                            <StackPanel Spacing="2">
+                                <TextBlock Text="Performance preset" FontWeight="SemiBold" />
+                                <TextBlock x:Name="HardwareSummaryText" Style="{StaticResource SubtleDetail}" TextWrapping="Wrap" />
+                            </StackPanel>
+                            <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                                <Button x:Name="EditCustomHardwareBtn" Content="Customize" Click="EditCustomHardware_Click" />
+                                <Button x:Name="ApplyHardwareVmsBtn" Content="Apply to VMs" Style="{StaticResource AccentButtonStyle}" Click="ApplyHardwareVms_Click" />
+                            </StackPanel>
+                        </Grid>
+                        <ScrollViewer HorizontalScrollMode="Enabled" HorizontalScrollBarVisibility="Auto" VerticalScrollMode="Disabled" VerticalScrollBarVisibility="Disabled">
+                            <StackPanel x:Name="HardwarePresetBar" Orientation="Horizontal" Spacing="8" />
+                        </ScrollViewer>
+                    </StackPanel>
+                </Border>
+                <Border Style="{StaticResource CardSurface}">
+                    <StackPanel x:Name="HardwareRows" />
+                </Border>
+            </StackPanel>
+
             <!-- 3. Operating Systems -->
             <StackPanel x:Name="OsSection" Spacing="10" Tag="os">
                 <TextBlock Text="Operating systems" Style="{StaticResource SectionTitle}" />

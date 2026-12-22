@@ -386,11 +386,17 @@ public sealed partial class MainWindow
             Add("Uninstall OS", async () =>
             {
                 var hasDisk = File.Exists(m.Disk);
+                var isoInDownloads = m.Iso != null && File.Exists(m.Iso) &&
+                    Path.GetFullPath(m.Iso).StartsWith(Path.GetFullPath(S.Downloads) + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase) &&
+                    !svc.List().Any(other => other.Id != id && string.Equals(other.Iso, m.Iso, StringComparison.OrdinalIgnoreCase));
                 var msg = hasDisk
-                    ? $"Permanently delete disk and snapshots at {m.Disk}?\nOriginal ISO will be kept."
+                    ? (isoInDownloads
+                        ? $"Permanently delete disk, snapshots, and downloaded ISO image?\n{m.Disk}\n{m.Iso}"
+                        : $"Permanently delete disk and snapshots at {m.Disk}?\nOriginal ISO will be kept.")
                     : $"Remove {m.Name} and its machine entry from HazeRun?";
-                if (await Confirm($"Uninstall {m.Name}?", msg, "Uninstall"))
-                    await svc.Remove(id, hasDisk, Token);
+                if (!await Confirm($"Uninstall {m.Name}?", msg, "Uninstall")) return;
+                await svc.Remove(id, hasDisk, Token);
+                if (isoInDownloads && m.Iso != null && File.Exists(m.Iso)) File.Delete(m.Iso);
             });
         }
         var pending = S.Db.Get<string>("checkpoint", id) == null ? "" : "\nCheckpoint interrupted. Inspect the disk offline before continuing.";

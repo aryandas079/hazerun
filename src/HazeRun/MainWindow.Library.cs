@@ -151,9 +151,9 @@ public sealed partial class MainWindow
         catch { /* Keep last verified catalogue silently when offline. */ }
     }
 
-    async void Run(Func<Task>? action) => await Execute(action);
+    async void Run(Func<Task>? action, bool showBusy = true) => await Execute(action, showBusy: showBusy);
     internal void CancelOperation() => operation?.Cancel();
-    async Task Execute(Func<Task>? action, bool settings = false)
+    async Task Execute(Func<Task>? action, bool settings = false, bool showBusy = true)
     {
         if (action == null || closing) return;
         if (operation != null)
@@ -170,7 +170,7 @@ public sealed partial class MainWindow
         async Task ShowBusy()
         {
             await Task.Delay(300);
-            if (operation == current) Progress.Visibility = Cancel.Visibility = Visibility.Visible;
+            if (showBusy && operation == current) Progress.Visibility = Cancel.Visibility = Visibility.Visible;
         }
         _ = ShowBusy();
         try { await action(); }
@@ -302,7 +302,34 @@ public sealed partial class MainWindow
             foreach (var id in S.Db.Ids("avd"))
             {
                 var title = S.Db.Get<string>("avd-name", id) ?? id;
-                if (vm.Matches(title)) Row("\uE8EA", title, "Android Emulator · " + id, "Play", async () => { await S.Android.Ready(id, Token); });
+                if (vm.Matches(title)) Row("\uE8EA", title, "Android Emulator · " + id, "Play", async () =>
+                {
+                    await Menu(title, "Android Emulator · " + id,
+                        ("Launch", async () => { await S.Android.Ready(id, Token); }),
+                        ("Display resolution", async () =>
+                        {
+                            var presets = Android.Resolutions;
+                            var picker = Choice("Screen resolution", presets.Select(p => p.Label).ToArray(), presets[1].Label);
+                            if (await Dialog($"Display resolution · {title}", Stack(Label("Changes take effect on the next launch (close the emulator first if running)."), picker), "Apply").ShowAsync() != ContentDialogResult.Primary) return;
+                            var chosen = presets[Math.Max(0, picker.SelectedIndex)];
+                            Android.SetResolution(id, chosen.Width, chosen.Height, chosen.Density);
+                            Notice.Text = $"{title} resolution set to {chosen.Label}. Restart the emulator to apply.";
+                        }),
+                        ("Install APK", async () => { if (await Pick(".apk") is { } path) await Install(await S.Android.Inspect(path, id, Token)); }),
+                        ("Uninstall OS", async () =>
+                        {
+                            if (!await Confirm($"Uninstall {title}?", $"Permanently delete {title}, its emulator data ({id}), and its downloaded system image (if unused by other devices)?", "Uninstall")) return;
+                            await S.Android.Uninstall(id, true, Token);
+                            S.Db.Transaction(() =>
+                            {
+                                foreach (var pin in S.Db.All<AppEntry>("pin").Where(a => a.Target == id || a.Target == "AVD:" + id))
+                                    S.Db.Remove("pin", Session.PinId(pin));
+                                S.Db.Remove("avd", id);
+                                S.Db.Remove("avd-name", id);
+                            });
+                            Draw();
+                        }));
+                }, play: async () => { await S.Android.Ready(id, Token); });
             }
             if (page == HomeItem)
             {
@@ -404,6 +431,11 @@ public sealed partial class MainWindow
         if (sender is Button { DataContext: LibraryRow row }) ActivateRow(row, true);
     }
 
+    void RowMore_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is Button { DataContext: LibraryRow row }) ActivateRow(row, false);
+    }
+
     readonly Queue<Release> installQueue = new();
     Release? installing;
 
@@ -420,7 +452,7 @@ public sealed partial class MainWindow
     void ActivateRow(LibraryRow row, bool button)
     {
         if (row.Immediate != null) { row.Immediate(); return; }
-        if (row.Install is not { } release) { Run(button ? row.Play ?? row.Command : row.Command); return; }
+        if (row.Install is not { } release) { Run(button ? row.Play ?? row.Command : row.Command, showBusy: false); return; }
         if (installing != null)
         {
             if (installing.Id != release.Id && !installQueue.Any(q => q.Id == release.Id))

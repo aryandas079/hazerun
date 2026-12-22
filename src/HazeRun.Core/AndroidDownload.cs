@@ -15,7 +15,7 @@ public sealed record AndroidDownload(string Package, long Bytes, string Checksum
         foreach (var node in document.Descendants().Where(x => x.Name.LocalName == "remotePackage"))
         {
             var id = (string?)node.Attribute("path");
-            if (id == null || !Regex.IsMatch(id, @"\Asystem-images;android-[0-9.]+;google_apis;(x86|x86_64|arm64-v8a)\z")) continue;
+            if (id == null || !Regex.IsMatch(id, @"\Asystem-images;android-[0-9.]+;(?:google_apis|google_apis_playstore);(x86|x86_64|arm64-v8a)\z")) continue;
             var channel = node.Elements().FirstOrDefault(x => x.Name.LocalName == "channelRef");
             if (channel != null && (string?)channel.Attribute("ref") != "channel-0") continue;
             var archive = node.Descendants().FirstOrDefault(x => x.Name.LocalName == "complete");
@@ -33,9 +33,20 @@ public sealed record AndroidDownload(string Package, long Bytes, string Checksum
         deadline.CancelAfter(TimeSpan.FromSeconds(12));
         try
         {
-            var images = Parse(await Web.Text(SdkRepository.BaseUrl + "sys-img/google_apis/sys-img2-3.xml", deadline.Token));
-            var package = Android.Matching(edition, images.Select(x => x.Package), abi).FirstOrDefault();
-            return images.FirstOrDefault(x => x.Package == package);
+            foreach (var repo in new[] { "sys-img/google_apis_playstore/sys-img2-3.xml", "sys-img/google_apis/sys-img2-3.xml" })
+            {
+                try
+                {
+                    var images = Parse(await Web.Text(SdkRepository.BaseUrl + repo, deadline.Token));
+                    var package = Android.Matching(edition, images.Select(x => x.Package), abi).FirstOrDefault();
+                    if (package != null) return images.FirstOrDefault(x => x.Package == package);
+                }
+                catch (Exception ex) when (!token.IsCancellationRequested && ex is HttpRequestException or IOException or XmlException)
+                {
+                    // Try next official Google repository feed.
+                }
+            }
+            return null;
         }
         catch (Exception ex) when (!token.IsCancellationRequested && ex is HttpRequestException or IOException or XmlException or OperationCanceledException)
         {

@@ -50,7 +50,7 @@ public static class Tools
         return info;
     }
     public static async Task<string> Run(string exe, IEnumerable<string> args, CancellationToken ct, int seconds = 45, string? input = null,
-        string? cwd = null, Dictionary<string, string>? env = null)
+        string? cwd = null, Dictionary<string, string>? env = null, bool throwOnExit = true)
     {
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
         timeout.CancelAfter(TimeSpan.FromSeconds(seconds));
@@ -71,9 +71,10 @@ public static class Tools
         ct.ThrowIfCancellationRequested();
         if (timeout.IsCancellationRequested) throw new TimeoutException($"{Path.GetFileName(exe)} timed out.");
         var result = await output;
-        await error;
+        var errText = await error;
         if (proc.ExitCode != 0)
         {
+            if (!throwOnExit) return (result + "\n" + errText).Trim();
             throw new IOException($"{Path.GetFileName(exe)} failed (exit {proc.ExitCode}). Check permissions and provider setup.");
         }
         return result;
